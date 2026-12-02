@@ -16,7 +16,7 @@ async function load(name) {
     `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
   );
 }
-const { imagesFrom, readImages, uploadImage, updateImage } = await load(
+const { imagesFrom, readImages, uploadImage, updateImage, ImageFailure } = await load(
   "product-images-client",
 );
 const { proxyProductImages } = await load("auth-proxy");
@@ -199,3 +199,45 @@ test("failed writes never automatically repeat; missing storage and bad file are
     globalThis.fetch = old;
   }
 });
+
+for (const scenario of ["grant", "s3-forbidden", "s3-network", "finalize"]) {
+  test(`image errors identify ${scenario} without exposing signed URLs or retrying`, async () => {
+    const previous = globalThis.fetch;
+    const phases = [], calls = [];
+    const key = "uploads/1/2/" + "a".repeat(32) + ".png";
+    globalThis.fetch = async (path, init) => {
+      if (path.endsWith("/csrf")) return Response.json({data: {csrf_token: "signed"}});
+      calls.push(String(path));
+      if (path.endsWith("/upload-url")) {
+        if (scenario === "grant") return Response.json({error: {
+          code: "DEPENDENCY_UNAVAILABLE", request_id: "safe-request-id",
+          message: "private backend diagnostic",
+        }}, {status: 503});
+        return Response.json({upload_url: "https://storage.invalid/upload?X-Amz-Signature=private",
+          fields: {key, policy: "private"}, image_key: key,
+          expires_at: new Date(Date.now() + 300000).toISOString()});
+      }
+      if (String(path).startsWith("https://")) {
+        if (scenario === "s3-network") throw new TypeError("private signed URL");
+        if (scenario === "s3-forbidden") return new Response("private XML", {status: 403});
+        return new Response(null, {status: 204});
+      }
+      return Response.json({error: {code: "DEPENDENCY_UNAVAILABLE",
+        request_id: "safe-finalize-id", message: "private SQL"}}, {status: 503});
+    };
+    try {
+      await assert.rejects(uploadImage("2", new File(["bytes"], "x.png", {type: "image/png"}),
+        true, signal, phase => phases.push(phase)), error => {
+          assert.ok(error instanceof ImageFailure);
+          assert.equal(error.phase, scenario.startsWith("s3") ? "s3" : scenario);
+          assert.doesNotMatch(error.message, /private|X-Amz-Signature|storage\.invalid/);
+          return true;
+        });
+      assert.equal(calls.filter(path => path.endsWith("/upload-url")).length, 1);
+      assert.equal(calls.filter(path => path === "/api/v1/seller/products/2/images").length,
+        scenario === "finalize" ? 1 : 0);
+      assert.deepEqual(phases, scenario === "grant" ? ["grant"]
+        : scenario === "finalize" ? ["grant", "s3", "finalize"] : ["grant", "s3"]);
+    } finally { globalThis.fetch = previous; }
+  });
+}

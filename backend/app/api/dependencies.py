@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.errors import APIError
+from app.core.logging import log_database_write_error
 from app.core.security import Security, get_security
 from app.db.session import get_session
 from app.models import User
@@ -61,6 +62,7 @@ def get_access(
 
 
 def get_write_access(
+    request: Request,
     subject: Annotated[int, Depends(current_subject)],
     _csrf: Annotated[None, Depends(csrf_guard)],
     session: Annotated[Session, Depends(get_session)],
@@ -69,6 +71,7 @@ def get_write_access(
         with session.begin():
             yield AccessPolicy(AccessRepository(session, write=True), subject)
     except SQLAlchemyError as exc:
+        log_database_write_error(exc, request.state.request_id)
         raise APIError(503, "DEPENDENCY_UNAVAILABLE", "Dịch vụ chưa sẵn sàng") from exc
 
 

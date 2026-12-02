@@ -18,6 +18,8 @@ import {
   checkoutBlock,
   checkoutKey,
   checkoutPayloadFrom,
+  checkoutIntentReturnTo,
+  checkoutIntentMatchesSelection,
   readIntent,
   saveIntent,
   clearIntent,
@@ -27,7 +29,11 @@ import {
   type CheckoutOrder,
 } from "@/lib/checkout-contract";
 import { formatVnd } from "@/lib/categories";
-import { quoteCoupon, type CouponQuote } from "@/lib/shopping-client";
+import {
+  quoteCoupon, couponPreviewKey, canApplyCoupon,
+  type CouponQuote, type CouponEligibility,
+} from "@/lib/shopping-client";
+import { CouponConditionsInfo } from "@/components/checkout/coupon-conditions";
 
 import {
   fetchCheckoutOptions,
@@ -113,6 +119,24 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
   const [couponCode, setCouponCode] = useState("");
   const [coupon, setCoupon] = useState<CouponQuote | null>(null);
   const [couponBusy, setCouponBusy] = useState(false);
+  const [couponRevision, setCouponRevision] = useState(0);
+  const [couponEligibility, setCouponEligibility] = useState<CouponEligibility | null>(null);
+  const direct = buyNow && review?.cart.shops[0]?.items[0];
+  const couponDirectItem = direct ? {
+    product_id: direct.product_id, quantity: direct.quantity,
+    expected_unit_price: direct.unit_price,
+  } : undefined;
+  const previewKey = couponPreviewKey(
+    couponCode, couponDirectItem, selectedProducts,
+    JSON.stringify({cart: review?.cart || null, revision: couponRevision}),
+  );
+  const couponCanApply = canApplyCoupon(couponEligibility, previewKey);
+  function changeCoupon(value: string) {
+    setCouponCode(value);
+    setCoupon(null);
+    setCouponEligibility(null);
+    setCouponRevision(v => v + 1);
+  }
   const couponGuard = useRef(false);
   const guard = useRef(false),
     alertRef = useRef<HTMLParagraphElement>(null),
@@ -137,10 +161,13 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
         if (saved) {
           setIntent(saved);
           const previous = await lookupCheckout(saved.key);
+          if (!active) return;
           if (!previous) {
-            if ((saved.payload.purchase_mode === "SELECTED_CART") !== !!selectedProducts || (selectedProducts && saved.payload.items.map(i=>i.product_id).sort().join(",") !== [...selectedProducts].sort().join(","))) throw new Error("Có yêu cầu thanh toán khác chưa xác nhận. Vui lòng quay lại giỏ hàng trước để kiểm tra.");
-            if (saved && (saved.payload.purchase_mode === "BUY_NOW") !== !!buyNow) throw new Error("Có yêu cầu đặt hàng chưa xác nhận. Hãy quay lại luồng thanh toán trước để kiểm tra.");
-            if (saved && buyNow && (saved.payload.items[0].product_id !== buyNow.product || saved.payload.items[0].quantity !== buyNow.quantity)) throw new Error("Có yêu cầu mua ngay khác chưa xác nhận. Hãy quay lại sản phẩm trước để kiểm tra.");
+            if (!checkoutIntentMatchesSelection(saved, buyNow, selectedProducts)) {
+              setError("Bạn còn một yêu cầu đặt hàng trước chưa xác nhận kết quả. Kiểm tra hoặc tiếp tục yêu cầu đó trước khi mua sản phẩm khác.");
+              setPhase("recovery");
+              return;
+            }
           }
           if (!active) return;
           if (previous) {
@@ -183,6 +210,8 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
     setError("");
     setCoupon(null);
     setChoices(null);
+    setCouponEligibility(null);
+    setCouponRevision(v => v + 1);
     try {
       const data = await loadReview(buyNow, selectedProducts);
       if (!mounted.current || current !== generation.current) return;
@@ -242,13 +271,27 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
               ? failure.message
               : "Chưa xác nhận được kết quả đặt hàng.",
           );
-          setPhase(
-            failure instanceof CheckoutFailure &&
-              failure.repairAllowed &&
-              review
-              ? "review"
-              : "recovery",
-          );
+          if (failure instanceof CheckoutFailure && failure.repairAllowed) {
+            // A definite business rejection did not create an order. Do not
+            // leave it blocking the next product or reuse its key with new data.
+            try {
+              clearIntent(sessionStorage, userId);
+              setIntent(null);
+              setCoupon(null);
+              setChoices(null);
+              setCouponEligibility(null);
+              setCouponRevision(v => v + 1);
+              const data = await loadReview(buyNow, selectedProducts);
+              if (!mounted.current) return;
+              setReview(data);
+              setSelected(initialAddress(data.addresses, selected));
+              setPhase("review");
+            } catch (recoveryError) {
+              if (!mounted.current) return;
+              setError(recoveryError instanceof Error ? recoveryError.message : "Chưa tải lại được thanh toán.");
+              setPhase("blocked");
+            }
+          } else setPhase("recovery");
         }
       }
     } finally {
@@ -328,14 +371,14 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
     await refreshReview(null);
   }
   async function applyCoupon() {
-    if (couponGuard.current || guard.current || !couponCode.trim()) return;
+    if (couponGuard.current || guard.current || !couponCode.trim() ||
+        !canApplyCoupon(couponEligibility, previewKey)) return;
     couponGuard.current = true;
     setCouponBusy(true);
     setError("");
     setCoupon(null);
     try {
-      const direct = buyNow && review?.cart.shops[0]?.items[0];
-      const result = await quoteCoupon(couponCode.trim(), direct ? {product_id:direct.product_id, quantity:direct.quantity, expected_unit_price:direct.unit_price} : undefined, selectedProducts);
+      const result = await quoteCoupon(couponCode.trim(), couponDirectItem, selectedProducts);
       if (!mounted.current) return;
       if (!review || result.subtotal !== review.cart.total_amount) {
         setError("Giỏ hàng đã thay đổi. Hãy tải lại thông tin thanh toán.");
@@ -393,6 +436,7 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
             </Link>
             <Link href={`/dang-nhap?returnTo=${encodeURIComponent(checkoutReturn)}`}>Đăng nhập lại</Link>
             <Link href="/gio-hang">Về giỏ hàng</Link>
+            {intent && <Link href={checkoutIntentReturnTo(intent)}>Mở yêu cầu thanh toán trước</Link>}
           </div>
         </section>
       )}
@@ -400,6 +444,9 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
         <section className="order-panel">
           <h2>Chưa kiểm tra được đơn hàng</h2>
           <p>Vui lòng kiểm tra lại kết quả đặt hàng trước khi tiếp tục.</p>
+          {intent && <p>Yêu cầu trước gồm {intent.payload.items.length} sản phẩm;
+            số lượng: {intent.payload.items.reduce((sum, item) => sum + item.quantity, 0)}.
+            Tiếp tục sẽ gửi lại đúng nội dung và mã yêu cầu cũ để tránh tạo đơn trùng.</p>}
           <div className="checkout-links">
             <button
               type="button"
@@ -410,6 +457,11 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
               Kiểm tra lại
             </button>
             <Link href="/tai-khoan/don-hang">Xem đơn mua</Link>
+            {intent && <>
+              <Link href={checkoutIntentReturnTo(intent)}>Mở yêu cầu thanh toán trước</Link>
+              <button type="button" className="primary-button" disabled={busy}
+                onClick={() => void place(intent)}>Tiếp tục yêu cầu trước</button>
+            </>}
           </div>
         </section>
       )}
@@ -585,7 +637,7 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
               </div>
               {!review.options.enabled && (
                 <div className="coupon-entry">
-                  {savedCoupons.length>0 && <label>Mã đã lưu<select aria-label="Chọn mã đã lưu" value={savedCoupons.some(c=>c.code===couponCode)?couponCode:""} onChange={event=>{setCouponCode(event.target.value);setCoupon(null);}} disabled={busy || couponBusy}><option value="">Chọn mã</option>{savedCoupons.map(c=><option value={c.code} key={c.code}>{c.code}</option>)}</select></label>}
+                  {savedCoupons.length>0 && <label>Mã đã lưu<select aria-label="Chọn mã đã lưu" value={savedCoupons.some(c=>c.code===couponCode)?couponCode:""} onChange={event=>changeCoupon(event.target.value)} disabled={busy || couponBusy}><option value="">Chọn mã</option>{savedCoupons.map(c=><option value={c.code} key={c.code}>{c.code}</option>)}</select></label>}
                   <label htmlFor="coupon-code">Mã giảm giá (tối đa 1 mã)</label>
                   <div>
                     <input
@@ -594,20 +646,24 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
                       maxLength={50}
                       disabled={busy || couponBusy}
                       onChange={(e) => {
-                        setCouponCode(e.target.value);
-                        setCoupon(null);
+                        changeCoupon(e.target.value);
                       }}
                       placeholder="Nhập mã giảm giá"
                     />
                     <button
                       type="button"
                       className="secondary-button"
-                      disabled={busy || couponBusy || !couponCode.trim()}
+                      disabled={busy || couponBusy || !couponCode.trim() || !couponCanApply}
                       onClick={() => void applyCoupon()}
                     >
                       {couponBusy ? "Đang kiểm tra…" : "Áp dụng"}
                     </button>
                   </div>
+                  <CouponConditionsInfo
+                    previewKey={previewKey}
+                    shops={review.cart.shops}
+                    onEligibilityChange={setCouponEligibility}
+                  />
                   {coupon && (
                     <div role="status">
                       <p>
@@ -618,8 +674,7 @@ function CheckoutFlow({ userId, buyNow, selectedProducts }: { userId: string; bu
                         type="button"
                         disabled={busy}
                         onClick={() => {
-                          setCoupon(null);
-                          setCouponCode("");
+                          changeCoupon("");
                         }}
                       >
                         Bỏ mã

@@ -7,8 +7,10 @@ import gzip
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 REGION = "ap-southeast-1"
@@ -28,6 +30,17 @@ def instances(role):
                  "Name=instance-state-name,Values=running")
     return [instance["InstanceId"] for reservation in result["Reservations"]
             for instance in reservation["Instances"]]
+
+
+def sync_image_cors():
+    print("Synchronizing image upload CORS before web deployment...", flush=True)
+    try:
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts/aws/sync-image-cors-dev.py"), "--apply"],
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("Image CORS sync failed; web deployment was not submitted") from exc
 
 
 def packed(path):
@@ -56,12 +69,12 @@ def submit(ids, script, timeout=1800):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("task", choices=["ecr", "csi", "monitoring", "frontend-image", "http-metrics", "dashboards", "autoscaling", "scaling-status", "scaling-demo", "scaling-demo-stop", "deploy", "status"])
+    parser.add_argument("task", choices=["ecr", "csi", "monitoring", "state-metrics", "schema-compat", "schema-status", "web-origin", "frontend-image", "backend-image", "http-metrics", "dashboards", "autoscaling", "scaling-status", "scaling-demo", "scaling-demo-stop", "deploy", "status"])
     parser.add_argument("command_id", nargs="?")
-    parser.add_argument("--tag", help="Existing immutable frontend ECR image tag; only for frontend-image")
+    parser.add_argument("--tag", help="Existing immutable ECR tag for frontend-image or backend-image")
     args = parser.parse_args()
-    if args.tag is not None and args.task != "frontend-image":
-        parser.error("--tag applies only to frontend-image")
+    if args.tag is not None and args.task not in {"frontend-image", "backend-image"}:
+        parser.error("--tag applies only to frontend-image or backend-image")
     try:
         if aws("sts", "get-caller-identity")["Account"] != "858525799322":
             raise ValueError("Wrong AWS account")
@@ -142,6 +155,82 @@ kubectl get csinode
             script += extract(ROOT / "scripts/k8s/install-monitoring-dev.sh", '"$COCO_MONITORING_DIR/install.sh"')
             script += 'bash "$COCO_MONITORING_DIR/install.sh" "$COCO_MONITORING_DIR"\n'
             submit(ids, script, timeout=5400)
+        elif args.task in {"schema-compat", "schema-status"}:
+            ids = instances("control-plane")
+            if len(ids) != 1:
+                raise ValueError("Expected exactly one running dev control plane")
+            script = "export KUBECONFIG=/etc/kubernetes/admin.conf\n"
+            if args.task == "schema-compat":
+                # Configuration only. Never add proposal columns to the owner's DB.
+                script += "kubectl -n coco set env deployment/coco-backend MARKETPLACE_LEGACY_SCHEMA=true MARKETPLACE_CHECKOUT_OPTIONS_ENABLED=false\n"
+                script += "kubectl -n coco rollout status deployment/coco-backend --timeout=600s\n"
+            script += "COCO_SCHEMA_DIR=$(mktemp -d /tmp/coco-schema.XXXXXX)\n"
+            script += "trap 'rm -f \"$COCO_SCHEMA_DIR/check.py\"; rmdir \"$COCO_SCHEMA_DIR\"' EXIT\n"
+            script += extract(ROOT / "scripts/k8s/check-backend-schema.py", '"$COCO_SCHEMA_DIR/check.py"')
+            script += """
+COCO_BACKEND_PODS=$(kubectl -n coco get pods -l app=coco-backend -o json | python3 -c '
+import json, sys
+pods = json.load(sys.stdin)["items"]
+print(" ".join(p["metadata"]["name"] for p in pods
+    if not p["metadata"].get("deletionTimestamp")
+    and p.get("status", {}).get("phase") == "Running"
+    and any(c.get("type") == "Ready" and c.get("status") == "True"
+            for c in p.get("status", {}).get("conditions", []))))
+')
+test -n "$COCO_BACKEND_PODS"
+for COCO_BACKEND_POD in $COCO_BACKEND_PODS; do
+  echo "Schema check: $COCO_BACKEND_POD"
+  kubectl -n coco exec -i "$COCO_BACKEND_POD" -- python - < "$COCO_SCHEMA_DIR/check.py"
+done
+"""
+            submit(ids, script)
+        elif args.task == "web-origin":
+            origins = json.loads((ROOT / "k8s/overlays/dev/web-origins.json").read_text())
+            if not isinstance(origins, list) or not 1 <= len(origins) <= 10:
+                raise ValueError("Supply an explicit dev origin list")
+            for value in origins:
+                if not isinstance(value, str):
+                    raise ValueError("Invalid dev origin")
+                parsed = urlsplit(value)
+                if (parsed.scheme not in {"http", "https"} or not parsed.hostname or
+                        parsed.username or parsed.password or parsed.path or
+                        parsed.query or parsed.fragment or "*" in value or
+                        any(c.isspace() for c in value)):
+                    raise ValueError("Dev origin must be an exact HTTP/HTTPS origin without a path")
+            ids = instances("control-plane")
+            if len(ids) != 1:
+                raise ValueError("Expected exactly one running dev control plane")
+            setting = "MARKETPLACE_ADDITIONAL_ORIGINS=" + json.dumps(origins, separators=(",", ":"))
+            sync_image_cors()
+            script = "export KUBECONFIG=/etc/kubernetes/admin.conf\n"
+            script += "kubectl -n coco set env deployment/coco-backend deployment/coco-frontend " + shlex.quote(setting) + "\n"
+            script += "kubectl -n coco rollout status deployment/coco-backend --timeout=600s\n"
+            script += "kubectl -n coco rollout status deployment/coco-frontend --timeout=600s\n"
+            script += "kubectl -n coco get deployment coco-backend coco-frontend\n"
+            submit(ids, script)
+        elif args.task == "backend-image":
+            if not args.tag or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", args.tag):
+                raise ValueError("Supply a valid existing backend image tag with --tag")
+            aws("ecr", "describe-images", "--repository-name", "ecommerce/dev/backend",
+                "--image-ids", "imageTag=" + args.tag)
+            ids = instances("control-plane")
+            if len(ids) != 1:
+                raise ValueError("Expected exactly one running dev control plane")
+            image = "858525799322.dkr.ecr.ap-southeast-1.amazonaws.com/ecommerce/dev/backend:" + args.tag
+            script = "export KUBECONFIG=/etc/kubernetes/admin.conf\n"
+            script += """
+COCO_EMAIL_DIR=$(mktemp -d /tmp/coco-email.XXXXXX)
+trap 'rm -f "$COCO_EMAIL_DIR/backend.env"; rmdir "$COCO_EMAIL_DIR"' EXIT
+aws ssm get-parameter --region ap-southeast-1 \
+  --name /ecommerce/dev/application/backend-env --with-decryption \
+  --query Parameter.Value --output text --no-cli-pager > "$COCO_EMAIL_DIR/backend.env"
+kubectl -n coco create secret generic coco-backend-secret \
+  --from-env-file="$COCO_EMAIL_DIR/backend.env" --dry-run=client -o yaml | kubectl apply -f -
+"""
+            script += "kubectl -n coco set image deployment/coco-backend backend=" + image + "\n"
+            script += "kubectl -n coco rollout status deployment/coco-backend --timeout=600s\n"
+            script += "kubectl -n coco get deployment coco-backend\n"
+            submit(ids, script)
         elif args.task == "frontend-image":
             if not args.tag or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", args.tag):
                 raise ValueError("Supply a valid existing frontend image tag with --tag")
@@ -151,6 +240,7 @@ kubectl get csinode
             if len(ids) != 1:
                 raise ValueError("Expected exactly one running dev control plane")
             image = "858525799322.dkr.ecr.ap-southeast-1.amazonaws.com/ecommerce/dev/frontend:" + args.tag
+            sync_image_cors()
             script = "export KUBECONFIG=/etc/kubernetes/admin.conf\n"
             script += "kubectl -n coco set image deployment/coco-frontend frontend=" + image + "\n"
             script += "kubectl -n coco rollout status deployment/coco-frontend --timeout=600s\n"
@@ -177,6 +267,14 @@ COCO_HTTP_METRICS_DIR=$(mktemp -d /tmp/coco-http-metrics.XXXXXX)
             script += 'kubectl apply -f "$COCO_HTTP_METRICS_DIR/frontend-metrics.yaml"\n'
             script += "kubectl -n monitoring get servicemonitor coco-frontend\n"
             script += "kubectl -n coco get endpointslice -l kubernetes.io/service-name=coco-frontend-metrics\n"
+            submit(ids, script)
+        elif args.task == "state-metrics":
+            ids = instances("control-plane")
+            if len(ids) != 1:
+                raise ValueError("Expected exactly one running dev control plane")
+            script = "COCO_STATE_METRICS_DIR=$(mktemp -d /tmp/coco-state-metrics.XXXXXX)\n"
+            script += extract(ROOT / "scripts/k8s/place-state-metrics-dev.sh", '"$COCO_STATE_METRICS_DIR/place.sh"')
+            script += 'bash "$COCO_STATE_METRICS_DIR/place.sh"\n'
             submit(ids, script)
         elif args.task == "dashboards":
             ids = instances("control-plane")
@@ -265,6 +363,7 @@ kubectl -n coco rollout status deployment/coco-frontend --timeout=600s
 kubectl -n coco get pods,svc,hpa
 kubectl top nodes
 """
+            sync_image_cors()
             submit(ids, script)
         return 0
     except subprocess.CalledProcessError as exc:

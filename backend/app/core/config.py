@@ -14,15 +14,9 @@ class Settings(BaseSettings):
     otp_enabled: bool = False
     otp_redis_url: SecretStr | None = None
     otp_secret: SecretStr | None = Field(default=None, min_length=32, max_length=512)
-    otp_email_provider: Literal["disabled", "smtp", "ses"] = "disabled"
-    otp_sms_provider: Literal["disabled", "sns"] = "disabled"
+    otp_email_provider: Literal["disabled", "brevo"] = "disabled"
+    brevo_api_key: SecretStr | None = None
     otp_from_email: EmailStr | None = Field(default=None, max_length=255)
-    otp_aws_region: str = Field(default="ap-southeast-1", pattern=r"^[a-z0-9-]{1,50}$")
-    smtp_host: str | None = None
-    smtp_port: int = Field(default=587, ge=1, le=65535)
-    smtp_security: Literal["STARTTLS", "TLS"] = "STARTTLS"
-    smtp_username: str | None = None
-    smtp_password: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     public_origin: AnyHttpUrl | None = None
     additional_origins: list[AnyHttpUrl] = Field(default_factory=list, max_length=10)

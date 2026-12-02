@@ -26,10 +26,12 @@ class FrontendImageTests(unittest.TestCase):
             raise AssertionError(args)
         with patch.object(task, "aws", side_effect=aws), \
                 patch.object(task, "instances", return_value=["i-control"]), \
+                patch.object(task, "sync_image_cors") as cors, \
                 patch.object(task, "submit") as submit, \
                 patch("sys.argv", ["run-dev-task", "frontend-image", "--tag", "dev-metrics-test"]), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(task.main(), 0)
+        cors.assert_called_once_with()
         script = submit.call_args.args[1]
         self.assertIn("set image deployment/coco-frontend frontend=", script)
         self.assertNotIn("set image deployment/coco-backend", script)
@@ -45,6 +47,16 @@ class FrontendImageTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(task.main(), 1)
         self.assertEqual(aws.call_count, 1)
+        submit.assert_not_called()
+
+    def test_cors_failure_stops_frontend_rollout(self):
+        with patch.object(task, "aws", return_value={"Account": "858525799322"}), \
+                patch.object(task, "instances", return_value=["i-control"]), \
+                patch.object(task, "sync_image_cors", side_effect=ValueError("CORS failed")), \
+                patch.object(task, "submit") as submit, \
+                patch("sys.argv", ["task", "frontend-image", "--tag", "dev-test"]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(task.main(), 1)
         submit.assert_not_called()
 
 

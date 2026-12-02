@@ -10,6 +10,10 @@ export type Account = {
     shop_status: "PENDING" | "APPROVED" | "REJECTED" | "LOCKED";
   } | null;
 };
+export function normalizeContactPhone(value: string): string | null {
+  const phone = value.trim().replace(/[ ()-]/g, "");
+  return /^\+?[0-9]{8,15}$/.test(phone) ? phone : null;
+}
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const id = (value: unknown): value is string =>
@@ -80,6 +84,9 @@ export function safeReturnPath(value: unknown): string {
   }
 }
 export const authMessages: Record<string, string> = {
+  INVALID_PHONE: "Nhập số điện thoại gồm 8–15 chữ số, có thể bắt đầu bằng +.",
+  PROXY_NOT_CONFIGURED: "Dịch vụ xác thực chưa sẵn sàng. Vui lòng thử lại sau.",
+  INVALID_PROXY_SIGNATURE: "Chưa xác minh được kết nối tới dịch vụ xác thực. Vui lòng thử lại sau.",
   OTP_INVALID: "Mã không đúng, đã hết hạn hoặc đã được sử dụng. Mỗi mã chỉ được thử tối đa 5 lần.",
   OTP_NOT_CONFIGURED: "Dịch vụ gửi mã xác nhận chưa được cấu hình.",
   OTP_UNAVAILABLE: "Chức năng xác minh chưa sẵn sàng. Vui lòng thử lại sau.",

@@ -51,7 +51,22 @@ def write_private(path, content):
         stream.write(content)
 
 
-def prepare(tag, smtp_env):
+def email_settings(source):
+    provider = source.get("MARKETPLACE_OTP_EMAIL_PROVIDER") or "brevo"
+    if provider != "brevo":
+        raise ConfigurationError("OTP email requires provider brevo")
+    keys = ["MARKETPLACE_OTP_FROM_EMAIL", "MARKETPLACE_BREVO_API_KEY"]
+    missing = [key for key in keys if not source.get(key, "").strip()]
+    if missing:
+        raise ConfigurationError("Missing email settings: " + ", ".join(missing))
+    values = {key: source[key] for key in keys}
+    values["MARKETPLACE_OTP_EMAIL_PROVIDER"] = provider
+    if any("\n" in value or "\r" in value for value in values.values()):
+        raise ConfigurationError("Multiline email settings are not supported")
+    return values
+
+
+def prepare(tag, email_env):
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
         raise ConfigurationError("Invalid image tag")
     outputs = json.loads(command([
@@ -74,17 +89,15 @@ def prepare(tag, smtp_env):
 
     secret_path = DESTINATION / "backend-secret.env"
     existing = env_values(secret_path)
-    smtp = env_values(smtp_env)
-    smtp_keys = ("MARKETPLACE_SMTP_HOST", "MARKETPLACE_SMTP_USERNAME",
-                 "MARKETPLACE_SMTP_PASSWORD", "MARKETPLACE_OTP_FROM_EMAIL")
-    missing = [key for key in smtp_keys if not smtp.get(key)]
-    if missing:
-        raise ConfigurationError("Missing SMTP settings in private env: " + ", ".join(missing))
+    email = email_settings(env_values(email_env))
     secret = json.loads(json.loads(command([
         "aws", "secretsmanager", "get-secret-value", "--region", REGION,
         "--secret-id", output("rds_master_secret_arn"), "--output", "json", "--no-cli-pager"
     ]))["SecretString"])
     values = {
+        # Match sql/marketplace_schema.sql; no proposal/migration is applied.
+        "MARKETPLACE_LEGACY_SCHEMA": "true",
+        "MARKETPLACE_CHECKOUT_OPTIONS_ENABLED": "false",
         "MARKETPLACE_DB_HOST": output("rds_endpoint"),
         "MARKETPLACE_DB_PORT": output("rds_port"),
         "MARKETPLACE_DB_NAME": output("rds_database_name"),
@@ -93,13 +106,7 @@ def prepare(tag, smtp_env):
     }
     for key in ("MARKETPLACE_JWT_SECRET", "MARKETPLACE_PROXY_SECRET", "MARKETPLACE_OTP_SECRET"):
         values[key] = existing.get(key) or secrets.token_urlsafe(48)
-    values.update({key: smtp[key] for key in smtp_keys})
-    values["MARKETPLACE_SMTP_PORT"] = smtp.get("MARKETPLACE_SMTP_PORT") or "587"
-    values["MARKETPLACE_SMTP_SECURITY"] = smtp.get("MARKETPLACE_SMTP_SECURITY") or "STARTTLS"
-    if values["MARKETPLACE_SMTP_SECURITY"] not in {"TLS", "STARTTLS"}:
-        raise ConfigurationError("Invalid SMTP security")
-    if not 1 <= int(values["MARKETPLACE_SMTP_PORT"]) <= 65535:
-        raise ConfigurationError("Invalid SMTP port")
+    values.update(email)
     if any("\n" in value or "\r" in value for value in values.values()):
         raise ConfigurationError("Multiline secrets cannot be stored in an env file")
     secret_text = "".join(key + "=" + value + "\n" for key, value in values.items())
@@ -133,10 +140,10 @@ def prepare(tag, smtp_env):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--smtp-env", type=Path, default=ROOT / ".env")
+    parser.add_argument("--email-env", type=Path, default=ROOT / ".env")
     args = parser.parse_args()
     try:
-        prepare(args.tag, args.smtp_env)
+        prepare(args.tag, args.email_env)
         return 0
     except subprocess.CalledProcessError as exc:
         print("Preparation failed at " + str(exc.cmd[:3]) + "; no secret values printed.", file=sys.stderr)
@@ -145,7 +152,7 @@ def main():
         print(str(exc), file=sys.stderr)
         return 1
     except (ValueError, KeyError, OSError):
-        print("Preparation failed: check account, Terraform outputs, SMTP env and required tools. No secret values printed.", file=sys.stderr)
+        print("Preparation failed: check account, Terraform outputs, email env and required tools. No secret values printed.", file=sys.stderr)
         return 1
 
 

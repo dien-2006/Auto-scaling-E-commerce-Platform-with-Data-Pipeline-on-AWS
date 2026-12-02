@@ -20,6 +20,17 @@ class CouponQuote(BaseModel):
     total_amount: Decimal
 
 
+class CouponConditions(BaseModel):
+    code: str
+    shop_id: str | None
+    discount_percent: Decimal
+    min_order_amount: Decimal
+    eligible_subtotal: Decimal
+    amount_missing: Decimal
+    can_apply: bool
+    expires_at: datetime
+
+
 class ReviewCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     rating: int = Field(strict=True, ge=1, le=5)

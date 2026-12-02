@@ -1,3 +1,4 @@
+import re
 import unicodedata
 from typing import Literal
 
@@ -42,6 +43,16 @@ class RegisterRequest(LoginRequest):
 class OwnedShop(BaseModel):
     shop_id: str
     shop_status: Literal["PENDING", "APPROVED", "REJECTED", "LOCKED"]
+
+
+class PhoneUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    phone: str = Field(strict=True, pattern=r"^\+?[0-9]{8,15}$")
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def normalize_phone(cls, value: object) -> object:
+        return re.sub(r"[ ()-]", "", value.strip()) if isinstance(value, str) else value
 
 
 class UserPrivate(BaseModel):

@@ -4,11 +4,13 @@ from app.core.errors import APIError
 from app.repositories.inventory import InventoryRepository
 from app.schemas.inventory import InventoryData
 from app.services.access import AccessPolicy
+from app.services.history import stock_history
 from app.services.seller_products import SellerProductService
 
 
 class InventoryService:
     def __init__(self, access: AccessPolicy, product_id: int):
+        self.actor = access.principal.user_id
         seller = SellerProductService(access)
         # WriteAccess user -> shared category -> shop -> product -> inventory.
         product = seller.repository.owned(product_id, write=access.repository.write)
@@ -44,6 +46,10 @@ class InventoryService:
                 "STALE_INVENTORY",
                 "Tồn kho đã thay đổi, hãy tải lại và xác nhận điều chỉnh mới",
             )
+        stock_history(
+            self.repository.session, self.actor, self.product_id,
+            expected, row["quantity"], "ADJUSTMENT",
+        )
         return InventoryData(
             product_id=str(self.product_id),
             quantity=row["quantity"],

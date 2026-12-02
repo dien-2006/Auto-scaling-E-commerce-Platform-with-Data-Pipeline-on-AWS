@@ -5,22 +5,14 @@ from app.models import Product, Shop
 from app.repositories.products import ProductRepository
 from app.repositories.shopping import CouponRepository, ReviewRepository
 from app.schemas.products import ProductQuery
-from app.schemas.shopping import CouponQuote, ReviewCreate, ReviewData, ReviewPage
+from app.schemas.shopping import CouponConditions, CouponQuote, ReviewCreate, ReviewData, ReviewPage
 
 
 class CouponService:
     def __init__(self, repository: CouponRepository):
         self.repository = repository
 
-    def calculate(
-        self,
-        code: str,
-        subtotals: dict[int, Decimal],
-        buyer_id: int,
-        *,
-        lock: bool = False,
-        minimum_base: Decimal | None = None,
-    ):
+    def available(self, code: str, buyer_id: int, *, lock: bool = False):
         row = self.repository.find(code, lock=lock)
         now = self.repository.now()
         if (
@@ -32,6 +24,18 @@ class CouponService:
             raise APIError(409, "COUPON_INVALID", "Mã giảm giá không hợp lệ hoặc đã hết lượt")
         if self.repository.active_uses(row["coupon_id"], buyer_id) >= 1:
             raise APIError(409, "COUPON_CUSTOMER_LIMIT", "Bạn đã dùng hết lượt của mã giảm giá này")
+        return row
+
+    def calculate(
+        self,
+        code: str,
+        subtotals: dict[int, Decimal],
+        buyer_id: int,
+        *,
+        lock: bool = False,
+        minimum_base: Decimal | None = None,
+    ):
+        row = self.available(code, buyer_id, lock=lock)
         eligible = (
             sum(subtotals.values(), Decimal("0.00"))
             if row["shop_id"] is None
@@ -94,6 +98,27 @@ class CouponService:
                 raise APIError(409, "PRICE_CHANGED", "Giá đã thay đổi. Hãy tải lại sản phẩm")
             subtotals = {row["shop_id"]: row["price"] * direct_item.quantity}
         return subtotals
+
+    def conditions(self, code: str, buyer_id: int, direct_item=None, selected_product_ids=None):
+        subtotals = self.purchase_subtotals(buyer_id, direct_item, selected_product_ids)
+        row = self.available(code, buyer_id)
+        if row.get("coupon_type", "GOODS") != "GOODS":
+            raise APIError(409, "COUPON_SCOPE", "Use the shipping coupon field")
+        eligible = (
+            sum(subtotals.values(), Decimal("0.00"))
+            if row["shop_id"] is None
+            else subtotals.get(row["shop_id"], Decimal("0.00"))
+        )
+        return CouponConditions(
+            code=row["code"],
+            shop_id=str(row["shop_id"]) if row["shop_id"] is not None else None,
+            discount_percent=row["discount_percent"],
+            min_order_amount=row["min_order_amount"],
+            eligible_subtotal=eligible,
+            amount_missing=max(Decimal("0.00"), row["min_order_amount"] - eligible),
+            can_apply=eligible > 0 and eligible >= row["min_order_amount"],
+            expires_at=row["expires_at"],
+        )
 
     def quote(self, code: str, buyer_id: int, direct_item=None, selected_product_ids=None):
         subtotals = self.purchase_subtotals(buyer_id, direct_item, selected_product_ids)

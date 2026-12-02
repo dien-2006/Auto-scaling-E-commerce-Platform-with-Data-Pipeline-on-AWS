@@ -6,11 +6,32 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import ReadAccess, WriteAccess, csrf_guard
 from app.api.v1.routers.catalog import read_session
 from app.repositories.shopping import CouponRepository, ReviewRepository
-from app.schemas.shopping import CouponCode, CouponQuote, ReviewCreate, ReviewData, ReviewPage
+from app.schemas.shopping import (
+    CouponCode,
+    CouponConditions,
+    CouponQuote,
+    ReviewCreate,
+    ReviewData,
+    ReviewPage,
+)
 from app.services.shopping import CouponService, ReviewService
 
 router = APIRouter(tags=["Coupons and product reviews"])
 ResourceID = Annotated[int, Path(ge=1, le=9223372036854775807)]
+
+
+@router.post("/coupons/conditions", response_model=CouponConditions)
+def coupon_conditions(
+    payload: CouponCode,
+    access: ReadAccess,
+    response: Response,
+    _csrf: Annotated[None, Depends(csrf_guard)],
+):
+    buyer = access.buyer()
+    response.headers["Cache-Control"] = "no-store"
+    return CouponService(CouponRepository(access.repository.session)).conditions(
+        payload.code, buyer.user_id, payload.direct_item, payload.selected_product_ids
+    )
 
 
 @router.post("/coupons/quote", response_model=CouponQuote)

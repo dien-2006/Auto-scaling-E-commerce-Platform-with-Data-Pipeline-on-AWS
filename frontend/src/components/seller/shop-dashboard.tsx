@@ -43,6 +43,7 @@ function DashboardContent({ ownerId }: { ownerId: string }) {
   );
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
+  const [errorCode, setErrorCode] = useState("");
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -76,6 +77,7 @@ function DashboardContent({ ownerId }: { ownerId: string }) {
     setResult(null);
     setLoadError("");
     setError("");
+    setErrorCode("");
     setNotice("");
     setRetry((value) => value + 1);
   }
@@ -89,6 +91,7 @@ function DashboardContent({ ownerId }: { ownerId: string }) {
     submitting.current = true;
     setBusy(true);
     setError("");
+    setErrorCode("");
     setNotice("");
     const controller = new AbortController();
     write.current = controller;
@@ -110,6 +113,7 @@ function DashboardContent({ ownerId }: { ownerId: string }) {
     } catch (e) {
       if (!mounted.current || controller.signal.aborted) return;
       setError(e instanceof Error ? e.message : "Chưa lưu được hồ sơ.");
+      setErrorCode(e instanceof ShopFailure ? e.code : "");
       // A response may be lost after COMMIT. Read the existing owner shop before
       // another write; do not claim success or silently submit again.
       if (
@@ -161,6 +165,7 @@ function DashboardContent({ ownerId }: { ownerId: string }) {
         busy={busy}
         uncertain={uncertain}
         error={error}
+        errorCode={errorCode}
         onSave={save}
         onReload={reload}
       />

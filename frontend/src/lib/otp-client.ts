@@ -1,23 +1,17 @@
-import { AuthFailure } from "@/lib/auth-client";
+import { AuthFailure, requestAuth } from "@/lib/auth-client";
 export type OTPOptions={enabled:boolean;email:boolean;sms:boolean};
 export type Challenge={challenge_id:string;expires_in:number;resend_after:number};
 export async function otpOptions():Promise<OTPOptions>{
-  const response=await fetch("/api/v1/auth/otp-options",{cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(10000)});
-  const value=await response.json();
-  if(!response.ok || typeof value.enabled!=="boolean" || typeof value.email!=="boolean" || typeof value.sms!=="boolean")throw new AuthFailure("UNAVAILABLE");
-  return value;
+  const value=await requestAuth("otp-options") as Partial<OTPOptions>|null;
+  if(!value || typeof value.enabled!=="boolean" || typeof value.email!=="boolean" || typeof value.sms!=="boolean")throw new AuthFailure("UNAVAILABLE");
+  return {enabled:value.enabled,email:value.email,sms:value.sms};
 }
 export async function otpMutation(endpoint:"otp-request"|"otp-verify"|"otp-register"|"password-reset",data:Record<string,unknown>):Promise<Record<string,unknown>> {
-  try{
-    const csrf=await fetch("/api/v1/auth/csrf",{cache:"no-store",credentials:"same-origin",signal:AbortSignal.timeout(10000)});
-    const token=await csrf.json();
-    if(!csrf.ok || typeof token?.data?.csrf_token!=="string")throw new AuthFailure("CSRF_FAILED");
-    const response=await fetch(`/api/v1/auth/${endpoint}`,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-Token":token.data.csrf_token},body:JSON.stringify(data),signal:AbortSignal.timeout(20000)});
-    const value=await response.json().catch(()=>null);
-    if(!response.ok)throw new AuthFailure(typeof value?.error?.code==="string"?value.error.code:response.status===429?"RATE_LIMITED":"UNAVAILABLE");
-    if(!value?.data || typeof value.data!=="object")throw new AuthFailure("UNAVAILABLE");
-    return value.data;
-  }catch(error){if(error instanceof AuthFailure)throw error;throw new AuthFailure("NETWORK_ERROR");}
+  const token=await requestAuth("csrf") as {data?:{csrf_token?:unknown}}|null;
+  if(typeof token?.data?.csrf_token!=="string")throw new AuthFailure("CSRF_FAILED");
+  const value=await requestAuth(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":token.data.csrf_token},body:JSON.stringify(data)}) as {data?:unknown}|null;
+  if(!value?.data || typeof value.data!=="object" || Array.isArray(value.data))throw new AuthFailure("UNAVAILABLE");
+  return value.data as Record<string,unknown>;
 }
 export async function requestOTP(data:Record<string,unknown>):Promise<Challenge>{
   const value=await otpMutation("otp-request",data);

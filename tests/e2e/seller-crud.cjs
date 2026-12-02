@@ -148,7 +148,8 @@ const assert = require("node:assert/strict"),
       .getByLabel("Danh mục", { exact: true })
       .selectOption(category.category_id);
     await form.locator('input[name="price"]').fill("100");
-    await form.locator('input[name="initial_quantity"]').fill("3");
+    // Exercise hard delete only before stock/history references exist.
+    await form.locator('input[name="initial_quantity"]').fill("0");
     await form
       .getByRole("button", { name: "Lưu sản phẩm", exact: true })
       .click();

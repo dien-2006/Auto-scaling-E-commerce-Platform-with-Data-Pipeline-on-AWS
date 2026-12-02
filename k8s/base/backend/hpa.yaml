@@ -8,14 +8,19 @@ spec:
     kind: Deployment
     name: coco-backend
   minReplicas: 2
-  maxReplicas: 10
+  maxReplicas: 16
   metrics:
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
+          # Rebuild default; the temporary 10% demo setting is not retained.
           averageUtilization: 60
   behavior:
     scaleDown:
       stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60

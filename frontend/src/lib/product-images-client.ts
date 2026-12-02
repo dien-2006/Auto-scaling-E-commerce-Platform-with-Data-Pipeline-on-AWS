@@ -19,8 +19,14 @@ export function httpsUrl(v: unknown): v is string {
     return false;
   }
 }
+export type ImagePhase = "grant" | "s3" | "finalize" | "update" | "delete";
+const phaseLabels: Record<ImagePhase, string> = {
+  grant: "Xin quyền tải ảnh", s3: "Gửi file lên S3", finalize: "Xác nhận và liên kết ảnh",
+  update: "Cập nhật ảnh", delete: "Bỏ liên kết ảnh",
+};
 export class ImageFailure extends Error {
-  constructor(public code: string) {
+  constructor(public code: string, public phase?: ImagePhase,
+    public httpStatus?: number, public requestId?: string) {
     super(
       (
         {
@@ -39,10 +45,24 @@ export class ImageFailure extends Error {
           SHOP_NOT_APPROVED: "Gian hàng không được phép quản lý ảnh.",
           FORBIDDEN: "Bạn không có quyền quản lý ảnh.",
           CSRF_FAILED: "Phiên xác thực đã thay đổi. Hãy tải lại trang.",
+          S3_UPLOAD_FORBIDDEN: "S3 từ chối upload. Cần kiểm tra quyền upload và hạn của yêu cầu.",
+          S3_UPLOAD_REJECTED: "S3 không chấp nhận file tải lên. Cần kiểm tra chính sách upload.",
+          S3_UPLOAD_NETWORK: "Không gửi được file lên S3. Kiểm tra kết nối và CORS cho tên miền đang dùng.",
         } as Record<string, string>
       )[code] ??
         "Chưa xác minh được kết quả. Tải lại danh sách ảnh trước khi thao tác tiếp.",
     );
+    if (phase) this.message = `${phaseLabels[phase]}: ${this.message}`;
+    if (httpStatus) this.message += ` HTTP ${httpStatus}.`;
+    if (requestId) this.message += ` Mã đối chiếu: ${requestId}.`;
+  }
+}
+async function imageStep<T>(phase: ImagePhase, operation: () => Promise<T>): Promise<T> {
+  try { return await operation(); }
+  catch (failure) {
+    if (failure instanceof ImageFailure)
+      throw new ImageFailure(failure.code, phase, failure.httpStatus, failure.requestId);
+    throw new ImageFailure("UNAVAILABLE", phase);
   }
 }
 async function request(
@@ -58,15 +78,20 @@ async function request(
       signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
     });
     if (response.status === 204) return null;
-    const value: unknown = await response.json();
-    if (!response.ok)
+    const value: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+      const rawId = record(value) && record(value.error)
+        ? value.error.request_id : response.headers.get("X-Request-ID");
+      const requestId = typeof rawId === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawId) ? rawId : undefined;
       throw new ImageFailure(
         record(value) &&
         record(value.error) &&
         typeof value.error.code === "string"
           ? value.error.code
-          : "UNAVAILABLE",
+          : "UNAVAILABLE", undefined, response.status, requestId,
       );
+    }
     return value;
   } catch (e) {
     if (e instanceof ImageFailure) throw e;
@@ -151,6 +176,7 @@ export async function uploadImage(
   file: File,
   primary: boolean,
   signal: AbortSignal,
+  onProgress?: (phase: ImagePhase) => void,
 ) {
   if (
     !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
@@ -158,10 +184,11 @@ export async function uploadImage(
     file.size > 5 * 1024 * 1024
   )
     throw new ImageFailure("INVALID_IMAGE");
-  const grant = await mutate(productId, signal, "upload-url", "POST", {
+  onProgress?.("grant");
+  const grant = await imageStep("grant", () => mutate(productId, signal, "upload-url", "POST", {
     content_type: file.type,
     size_bytes: file.size,
-  });
+  }));
   if (
     !record(grant) ||
     !httpsUrl(grant.upload_url) ||
@@ -172,13 +199,14 @@ export async function uploadImage(
     !Number.isFinite(Date.parse(grant.expires_at)) ||
     Date.parse(grant.expires_at) <= Date.now()
   )
-    throw new ImageFailure("UNAVAILABLE");
+    throw new ImageFailure("UNAVAILABLE", "grant");
   const body = new FormData();
   for (const [key, value] of Object.entries(grant.fields)) {
-    if (typeof value !== "string") throw new ImageFailure("UNAVAILABLE");
+    if (typeof value !== "string") throw new ImageFailure("UNAVAILABLE", "grant");
     body.append(key, value);
   }
   body.append("file", file);
+  onProgress?.("s3");
   try {
     const response = await fetch(grant.upload_url, {
       method: "POST",
@@ -187,23 +215,27 @@ export async function uploadImage(
       referrerPolicy: "no-referrer",
       signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
     });
-    if (!response.ok) throw new ImageFailure("UNAVAILABLE");
+    if (!response.ok) throw new ImageFailure(
+      response.status === 403 ? "S3_UPLOAD_FORBIDDEN" : "S3_UPLOAD_REJECTED",
+      "s3", response.status,
+    );
   } catch (e) {
     if (e instanceof ImageFailure) throw e;
-    throw new ImageFailure("UNAVAILABLE");
+    throw new ImageFailure("S3_UPLOAD_NETWORK", "s3");
   }
-  const value = await mutate(productId, signal, "", "POST", {
+  onProgress?.("finalize");
+  const value = await imageStep("finalize", () => mutate(productId, signal, "", "POST", {
     image_key: grant.image_key,
     is_primary: primary,
     sort_order: 0,
-  });
+  }));
   if (
     !record(value) ||
     !record(value.data) ||
     value.data.product_id !== productId ||
     !imagesFrom([value.data])
   )
-    throw new ImageFailure("UNAVAILABLE");
+    throw new ImageFailure("UNAVAILABLE", "finalize");
 }
 export async function updateImage(
   productId: string,
@@ -222,13 +254,13 @@ export async function updateImage(
           : {}),
       }
     : undefined;
-  const value = await mutate(
+  const value = await imageStep(patch ? "update" : "delete", () => mutate(
     productId,
     signal,
     imageId,
     patch ? "PATCH" : "DELETE",
     data,
-  );
+  ));
   if (
     patch &&
     (!record(value) ||
@@ -237,5 +269,5 @@ export async function updateImage(
       value.data.product_image_id !== imageId ||
       !imagesFrom([value.data]))
   )
-    throw new ImageFailure("UNAVAILABLE");
+    throw new ImageFailure("UNAVAILABLE", patch ? "update" : "delete");
 }

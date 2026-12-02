@@ -137,7 +137,10 @@ Tham khảo: [S3 CORS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/ena
 
 Chạy các lệnh dưới đây từ **gốc repo**. Xem [hướng dẫn chung](../../README.md) trước khi triển khai.
 
-Region mặc định `ap-southeast-1`. ALB dev dùng HTTP; RDS Single-AZ. Môi trường này có chi phí ngay khi tài nguyên bắt đầu được tạo.
+Region mặc định `ap-southeast-1`. ALB dev dùng HTTP; RDS dùng Multi-AZ DB instance
+(Primary + Standby trong private subnet ở `ap-southeast-1a`/`ap-southeast-1b`),
+không phải Multi-AZ DB cluster. Standby không phục vụ truy vấn đọc. Môi trường
+này có chi phí ngay khi tài nguyên bắt đầu được tạo; Multi-AZ có thêm chi phí dự phòng.
 
 Nếu chưa có `terraform/environments/dev/terraform.tfvars`, sao chép `terraform.tfvars.example` cùng thư mục và chỉnh giá trị. Không ghi đè file biến hiện có.
 

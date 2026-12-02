@@ -7,6 +7,7 @@ import {
   readImages,
   updateImage,
   uploadImage,
+  type ImagePhase,
   type SellerImage,
 } from "@/lib/product-images-client";
 
@@ -24,6 +25,7 @@ export function ProductImages({
   onClose: () => void;
 }) {
   const { refresh } = useSession();
+  const [progress, setProgress] = useState<ImagePhase | null>(null);
   const [images, setImages] = useState<SellerImage[] | null>(null),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
@@ -123,7 +125,7 @@ export function ProductImages({
         setUncertain(true);
     } finally {
       submitting.current = false;
-      if (mounted.current) setBusy(false);
+      if (mounted.current) { setBusy(false); setProgress(null); }
     }
   }
   function upload(e: FormEvent<HTMLFormElement>) {
@@ -135,7 +137,8 @@ export function ProductImages({
       return;
     }
     void run((signal) =>
-      uploadImage(productId, file, data.get("primary") === "on", signal),
+      uploadImage(productId, file, data.get("primary") === "on", signal,
+        phase => { if (mounted.current) setProgress(phase); }),
     );
   }
   return (
@@ -169,6 +172,11 @@ export function ProductImages({
           {notice}
         </p>
       )}
+      {busy && progress && <p role="status">{
+        progress === "grant" ? "Bước 1/3: Đang xin quyền tải ảnh…"
+          : progress === "s3" ? "Bước 2/3: Đang gửi file lên S3…"
+          : "Bước 3/3: Đang xác nhận và lưu liên kết ảnh…"
+      }</p>}
       {!enabled && (
         <p className="seller-storage-notice" role="status">
           Kho ảnh chưa được cấu hình. Tải ảnh lên sẽ mở sau khi quản trị viên

@@ -16,6 +16,7 @@ from app.repositories.shopping import CouponRepository
 from app.schemas.checkout import CheckoutRequest, OrderDetailData
 from app.services.access import AccessPolicy
 from app.services.checkout_options import CheckoutOptionsService
+from app.services.history import audit, order_status_history, stock_history
 from app.services.shopping import CouponService
 
 MAX_MONEY = Decimal("999999999999.99")
@@ -224,8 +225,22 @@ class CheckoutService:
                     quantity=item.quantity,
                 )
             )
+            before = inventory[item.product_id].quantity
             repository.decrease_stock(item.product_id, item.quantity)
+            stock_history(
+                self.session, self.subject, item.product_id,
+                before, before - item.quantity, "SALE", order.order_id,
+            )
         self.session.flush()
+        audit(
+            self.session, self.subject, "orders", order.order_id, "INSERT",
+            after={
+                "total_amount": order.total_amount, "discount_amount": order.discount_amount,
+                "shipping_fee": order.shipping_fee, "payment_method": order.payment_method,
+            },
+        )
+        for child in child_orders.values():
+            order_status_history(self.session, self.subject, child, None)
         if cart is not None:
             repository.clear_cart(
                 cart.cart_id,

@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,29 @@ receivers:
 
 
 class MonitoringPreparationTests(unittest.TestCase):
+    def test_helm_failure_shows_phase_and_redacted_stderr_but_not_stdout(self):
+        payload = {"alertmanager.yaml": CONFIG, "smtp-password": "smtp-private-value",
+                   "grafana-user": "admin", "grafana-password": "grafana-private-value"}
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory)
+            (destination / "alertmanager.yaml").write_text(CONFIG)
+            (destination / "monitoring-secrets.json").write_text(json.dumps(payload))
+            output = io.StringIO()
+            error = subprocess.CalledProcessError(
+                1, ["helm", "template", "monitoring"], output="private-chart-stdout",
+                stderr="Error: chart download failed\nsmtp-private-value grafana-private-value")
+            with patch.object(monitoring, "DESTINATION", destination), \
+                    patch.object(monitoring.sys, "argv", ["prepare-monitoring-dev.py", "--reuse-credentials"]), \
+                    patch.object(monitoring, "command", side_effect=['{"Account":"858525799322"}', error]), \
+                    contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(monitoring.main(), 1)
+            self.assertIn("Helm template", output.getvalue())
+            self.assertIn("chart download failed", output.getvalue())
+            for private in ("smtp-private-value", "grafana-private-value", "private-chart-stdout"):
+                self.assertNotIn(private, output.getvalue())
+            self.assertEqual(json.loads((destination / "monitoring-secrets.json").read_text()), payload)
+            self.assertFalse((destination / "monitoring-chart.yaml").exists())
+
     def test_reuse_renders_without_prompting_or_changing_passwords(self):
         payload = {"alertmanager.yaml": CONFIG, "smtp-password": "private-smtp-password",
                    "grafana-user": "admin", "grafana-password": "private-grafana-password"}
@@ -66,6 +90,9 @@ class MonitoringPreparationTests(unittest.TestCase):
             calls = [call.args[0] for call in commands.call_args_list]
             self.assertEqual(calls[0][1:3], ["sts", "get-caller-identity"])
             self.assertEqual(calls[1][:2], ["helm", "template"])
+            self.assertIn("oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack", calls[1])
+            self.assertNotIn("--repo", calls[1])
+            self.assertEqual(calls[1][calls[1].index("--version") + 1], "93.7.0")
             self.assertEqual(calls[2][:2], ["kubectl", "kustomize"])
             self.assertNotIn(password, output.getvalue())
             self.assertNotIn(smtp, output.getvalue())

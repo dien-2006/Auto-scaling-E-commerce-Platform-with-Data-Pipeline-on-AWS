@@ -1,30 +1,56 @@
 """Delivery adapters; never log or return OTP codes. No provider fallback."""
 
-import smtplib
-import ssl
-from email.message import EmailMessage
-
-import boto3
-from botocore.config import Config
+import json
+import logging
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from app.core.errors import APIError
 
+logger = logging.getLogger(__name__)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def send_brevo(settings, target, body):
+    # Fixed HTTPS endpoint; never forward the key to a redirect or retry a send.
+    request = Request(
+        "https://api.brevo.com/v3/smtp/email",
+        method="POST",
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "api-key": settings.brevo_api_key.get_secret_value(),
+        },
+        data=json.dumps(
+            {
+                "sender": {"email": str(settings.otp_from_email), "name": "COCO"},
+                "to": [{"email": target}],
+                "subject": "COCO - Ma xac nhan",
+                "textContent": body,
+            }
+        ).encode(),
+    )
+    with build_opener(NoRedirect()).open(request, timeout=10) as response:
+        raw = response.read(65537)
+        if response.status != 201 or len(raw) > 65536:
+            raise ValueError("Unexpected Brevo response")
+        result = json.loads(raw)
+        if not isinstance(result, dict) or not isinstance(result.get("messageId"), str):
+            raise ValueError("Missing Brevo message ID")
+
 
 def configured(settings, channel):
-    if channel == "EMAIL":
-        return bool(
-            settings.otp_from_email
-            and (
-                settings.otp_email_provider == "ses"
-                or (
-                    settings.otp_email_provider == "smtp"
-                    and settings.smtp_host
-                    and settings.smtp_username
-                    and settings.smtp_password
-                )
-            )
-        )
-    return False
+    return bool(
+        channel == "EMAIL"
+        and settings.otp_email_provider == "brevo"
+        and settings.otp_from_email
+        and settings.brevo_api_key
+        and settings.brevo_api_key.get_secret_value().strip()
+    )
 
 
 def deliver(settings, channel, target, code):
@@ -34,42 +60,17 @@ def deliver(settings, channel, target, code):
         f"Ma xac nhan COCO cua ban: {code}. Het han sau 1 phut. Khong chia se ma nay voi bat ky ai."
     )
     try:
-        if channel == "EMAIL" and settings.otp_email_provider == "smtp":
-            message = EmailMessage()
-            message["Subject"] = "COCO - Ma xac nhan"
-            message["From"] = settings.otp_from_email
-            message["To"] = target
-            message.set_content(body)
-            smtp = smtplib.SMTP_SSL if settings.smtp_security == "TLS" else smtplib.SMTP
-            with smtp(
-                settings.smtp_host,
-                settings.smtp_port,
-                timeout=10,
-                **(
-                    {"context": ssl.create_default_context()}
-                    if settings.smtp_security == "TLS"
-                    else {}
-                ),
-            ) as client:
-                if settings.smtp_security == "STARTTLS":
-                    client.starttls(context=ssl.create_default_context())
-                client.login(settings.smtp_username, settings.smtp_password.get_secret_value())
-                client.send_message(message)
-        else:
-            client = boto3.client(
-                "ses",
-                region_name=settings.otp_aws_region,
-                config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 0}),
-            )
-            client.send_email(
-                Source=settings.otp_from_email,
-                Destination={"ToAddresses": [target]},
-                Message={
-                    "Subject": {"Data": "COCO - Ma xac nhan"},
-                    "Body": {"Text": {"Data": body}},
-                },
-            )
+        send_brevo(settings, target, body)
     except Exception as exc:
+        # Background delivery must be diagnosable without logging recipients,
+        # codes, keys, response bodies or exception messages/tracebacks.
+        status = exc.code if isinstance(exc, HTTPError) else None
+        logger.warning(
+            "otp_delivery_failed provider=%s error_type=%s status=%s",
+            settings.otp_email_provider, type(exc).__name__, status,
+        )
+        if isinstance(exc, HTTPError):
+            exc.close()
         raise APIError(
             503, "OTP_DELIVERY_FAILED", "Chưa gửi được mã. Vui lòng thử lại sau."
         ) from exc

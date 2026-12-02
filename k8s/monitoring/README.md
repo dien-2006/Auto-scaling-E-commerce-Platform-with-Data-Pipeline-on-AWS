@@ -16,7 +16,84 @@ Không có bước migration, tạo bảng, seed, xóa volume hay sửa dữ li�
 
 Metrics Server vẫn là [add-on riêng phục vụ HPA](../metrics-server/README.md).
 
+## Dashboard demo: tải → HPA → worker
+
+`Coco - Application` mặc định Last 30 minutes, refresh 10s. Backend màu xanh
+dương, frontend màu cam. Hàng đầu là số Pod Available, worker Ready và restart
+trong 15 phút; các hàng sau lần lượt là Throughput/P95/5xx, CPU HPA và Pod
+Available/mong muốn, Pending và worker Ready/chưa Ready, CPU/RAM worker và
+requests/allocatable. Requests là ước lượng tài nguyên đã đặt chỗ, không phải mức
+dùng thực tế; không tính đầy đủ init container/overhead hay mọi ràng buộc scheduler.
+
+Ngưỡng P95 5s và lỗi 5xx 5% lấy từ bài demo k6, không phải SLO production. Trục
+lỗi dùng soft maximum 5% để thấy lỗi nhỏ, vẫn mở rộng khi lỗi lớn. CPU/RAM worker
+có mốc quan sát 85%, không phải trigger của CA. Error Rate để trống nếu không có
+traffic; metrics thiếu không được thay bằng số 0. Ô scrape UP chỉ xác nhận lấy
+metrics thành công; probe nội bộ không kiểm tra DNS/ALB hoặc thao tác mua hàng.
+
+Mở hàng thu gọn **Chi tiết Pod / route / restart / giới hạn HPA** khi cần điều
+tra. Bộ lọc ứng dụng chỉ áp dụng CPU/RAM từng Pod; Redis không nằm trong các
+biểu đồ chi tiết này. Top 5 route tính riêng tại mỗi thời điểm nên toàn khoảng
+thời gian có thể có hơn 5 route. Legend dùng giá trị cuối và cực đại trong khoảng
+xem; các series lịch sử không được diễn giải thành số Pod hiện tại.
+
+VUs hiện vẫn xem ở terminal k6: chưa bật remote write vào Prometheus. Dashboard
+không giả lập đường VUs hoặc suy số người dùng từ throughput. Annotation nội bộ
+Grafana được bật cho mốc demo/sự cố; cần tài khoản có quyền thêm annotation và
+thao tác thủ công trên Grafana. Không tự ghi sự kiện hay gây sự cố worker.
+
+Chủ dự án cập nhật **riêng dashboard** tại gốc repo local:
+
+```sh
+python3 -m json.tool k8s/monitoring/resources/dashboards/coco-application.json > /dev/null
+python3 scripts/aws/run-dev-task.py dashboards
+# Dùng Command ID được in ra:
+python3 scripts/aws/run-dev-task.py status COMMAND_ID
+```
+
+Chờ Success, rồi đợi Grafana sidecar đồng bộ ConfigMap và tải lại dashboard.
+Không cần build image, restart Pod hoặc render/cài lại toàn bộ monitoring.
+Đây là thay đổi source; cần kiểm tra dữ liệu trên Grafana sau khi chủ dự án áp
+dụng. JSON hợp lệ chưa chứng minh mọi query có series trên cluster đang chạy.
+
 ## Quy trình dev qua SSM đang dùng
+
+### Mất số Pod/worker khi dừng một worker
+
+Pod/worker/HPA state đến từ kube-state-metrics; throughput/P95 đến từ ứng dụng.
+Nếu worker đang giữ kube-state-metrics bị Stop, số liệu hiện tại của ba nhóm
+đầu có thể biến mất trong lúc HTTP metrics vẫn có. Counter restart theo cửa sổ
+15 phút còn mẫu lịch sử không chứng minh collector vẫn đang hoạt động; dashboard
+chỉ hiện ô restart khi còn target KSM scrape thành công.
+
+Dev đặt kube-state-metrics lên node control plane (nodeSelector + toleration)
+để demo hỏng worker không đồng thời làm mất collector trạng thái. Prod bỏ
+placement riêng này trong values-prod.yaml. Đây không phải HA: nếu control plane,
+Prometheus hoặc Grafana mất thì việc giám sát vẫn bị ảnh hưởng. Không thử Stop
+worker đang giữ Prometheus/Grafana khi mục tiêu là quan sát liên tục bằng bộ
+monitoring dev một replica. Không xóa PVC hoặc di chuyển các StatefulSet đó
+trong bước này.
+
+Trước khi sửa cluster, chủ dự án kiểm tra qua SSM control plane:
+
+```sh
+sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n monitoring get pods -o wide
+```
+
+Nếu KSM đang trên worker bị lỗi, tại gốc repo local chạy task riêng (không cần
+render/cài lại Helm, đọc secrets, build image hoặc restart Prometheus/Grafana):
+
+```sh
+python3 scripts/aws/run-dev-task.py state-metrics
+python3 scripts/aws/run-dev-task.py status COMMAND_ID
+```
+
+Task patch Deployment monitoring-kube-state-metrics, đợi rollout và in vị trí
+Pod. Không xóa node cũ hoặc ép xóa Pod nếu rollout bị chặn. Sau Success, đợi
+scrape cập nhật và kiểm tra ô KSM, Pod Backend/Frontend, Worker Ready/chưa Ready.
+Cập nhật dashboard riêng bằng task dashboards ở phần trên. Nếu KSM đã Running
+và scrape UP nhưng ô số vẫn thiếu, kiểm tra query labels/RBAC thay vì kết luận
+worker bị mất. Chưa có kiểm chứng failover monitoring thực tế cho thay đổi này.
 
 CSI có quy trình riêng cho kubeadm dev; không dùng EKS add-on hay IRSA:
 
@@ -127,9 +204,7 @@ uv sync --locked
 uv run --locked pytest tests/test_metrics.py tests/test_app.py
 uv run --locked ruff check app/core/metrics.py app/core/middleware.py app/main.py tests/test_metrics.py
 cd ..
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-helm repo update
-helm template monitoring prometheus-community/kube-prometheus-stack --version 93.7.0 --namespace monitoring -f k8s/monitoring/values-dev.yaml > /tmp/coco-monitoring-dev.yaml
+helm template monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 93.7.0 --namespace monitoring -f k8s/monitoring/values-dev.yaml > /tmp/coco-monitoring-dev.yaml
 kubectl kustomize k8s/monitoring/resources > /tmp/coco-monitoring-resources.yaml
 ```
 
@@ -259,10 +334,13 @@ Tham chiếu: [Prometheus histograms](https://prometheus.io/docs/practices/histo
 
 ### Panel scaling và cập nhật dashboard riêng
 
-Ngay dưới ba biểu đồ CPU/lưu lượng là bốn panel scaling:
+Ngay dưới ba biểu đồ CPU/lưu lượng là các panel scaling:
 
-- **Số Pod mong muốn và sẵn sàng**: spec replicas và Available replicas của hai
-  Deployment backend/frontend, thể hiện dạng bậc thang để thấy tăng/giảm.
+- **Số Pod sẵn sàng — Backend / Frontend**: một biểu đồ có hai đường Available
+  replicas, backend xanh liền và frontend cam nét đứt. Legend có số mới nhất/thấp
+  nhất/cao nhất trong khoảng thời gian đang xem. Khi hai số cùng bằng 2, đường chồng nhau
+  nhưng legend và tooltip vẫn thể hiện hai giá trị riêng. Không cộng dồn hai
+  đường, không tính Redis hoặc Pod chưa sẵn sàng. Dạng bậc thang thể hiện tăng/giảm.
 - **Số worker Ready**: tổng node worker Ready theo Kubernetes, loại control plane
   kubeadm; không phải ASG desired hay số instance EC2 Running.
 - **Pod Pending và chưa được schedule**: theo namespace coco/scaling-demo. Pending
@@ -277,6 +355,19 @@ Namespace chưa có Pod hoặc HPA chưa có CPU metric có thể chưa xuất h
 không thay missing metric bằng 0. Sau khi chạy k6, đối chiếu request → CPU HPA →
 replicas → Pending/Ready worker, không mặc định cứ tăng request là EC2 phải tăng.
 
+Các cột chú giải của dashboard được chọn theo loại chỉ số:
+
+| Nhóm biểu đồ | Các cột |
+|---|---|
+| CPU pod/worker/HPA, CPU cores, RAM và throughput | Last*, Mean, Max |
+| Số Pod sẵn sàng/Pending, worker và HPA replicas | Last*, Min, Max |
+| P95 và Error Rate | Last*, Max |
+
+`Last*` là giá trị cuối khác rỗng, `Mean` là trung bình các điểm dữ liệu của mỗi
+đường; `Min`/`Max` là thấp nhất/cao nhất. Các thống kê đều theo khoảng thời gian
+đang chọn; cột Max không phải limits CPU hoặc maxReplicas. Khi xem lịch sử, Last*
+cũng là cuối khoảng lịch sử đó, không phải trạng thái hiện tại của cluster.
+
 Sau khi sửa JSON dashboard, cập nhật riêng ConfigMap từ **local tại gốc repo**:
 
 ```sh
@@ -288,10 +379,12 @@ Lệnh đầu kiểm tra JSON cục bộ, lệnh sau gửi SSM command; dùng l�
 ra và đợi Success. Task chỉ cập nhật ConfigMap dashboard, không đổi Secret, PVC,
 Helm release hoặc restart app/Grafana. Sidecar dashboard đang bật trong values sẽ
 đồng bộ nội dung; refresh trình duyệt sau khi đồng bộ. Không cần build web.
-Chưa tự chạy kiểm tra JSON, task SSM hoặc query live trong lần thêm biểu đồ này.
+Dashboard JSON phiên bản 7 đã được đọc/parse và đối chiếu các truy vấn giữ nguyên;
+chưa gửi task cập nhật dashboard lên AWS trong lần sửa các cột chú giải này.
 
-Mở `http://localhost:3002/d/coco-application`, giữ tunnel, chọn Last 1 hour và refresh
-30s. Rate cần đủ mẫu scrape; worker/Pod mới có thể chưa hiện ngay. Nếu No data,
+Mở `http://localhost:3002/d/coco-application`, giữ tunnel, chọn Last 15 minutes khi
+demo; dashboard refresh 10s nhưng dữ liệu vẫn phụ thuộc chu kỳ scrape (hiện 30s).
+Rate cần đủ mẫu scrape; worker/Pod mới có thể chưa hiện ngay. Nếu No data,
 kiểm tra scrape/labels và nguồn cAdvisor, kube-state-metrics, node-exporter; không
 coi thiếu metric là CPU bằng 0. Dashboard dùng $__rate_interval cho cửa sổ rate.
 
@@ -322,9 +415,17 @@ Không expose `/metrics`, Grafana, Prometheus, Alertmanager hoặc blackbox ra A
 Chuẩn bị CSI/IAM, certificate, capacity và Secret riêng trên context prod; review backup/HA trước khi sử dụng thật. Prod kế thừa dev rồi ghi đè dung lượng, retention và TLS; bắt buộc truyền cả hai file:
 
 ```sh
-helm template monitoring prometheus-community/kube-prometheus-stack --version 93.7.0 --namespace monitoring -f k8s/monitoring/values-dev.yaml -f k8s/monitoring/values-prod.yaml > /tmp/coco-monitoring-prod.yaml
+helm template monitoring oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack --version 93.7.0 --namespace monitoring -f k8s/monitoring/values-dev.yaml -f k8s/monitoring/values-prod.yaml > /tmp/coco-monitoring-prod.yaml
 ```
 
 Chưa có lệnh apply prod trong giai đoạn dev này. Không dùng `values-prod.yaml` đơn lẻ.
 
 Tham chiếu cấu hình: [chart 93.7.0](https://github.com/prometheus-community/helm-charts/tree/kube-prometheus-stack-93.7.0/charts/kube-prometheus-stack), [Alertmanager SMTP](https://prometheus.io/docs/alerting/latest/configuration/), [StorageClass](https://kubernetes.io/docs/concepts/storage/storage-classes/).
+
+## Lưu ý listener metrics frontend
+
+Frontend dùng `COCO_FRONTEND_METRICS_LISTEN_PORT` (mặc định `9091`). Không dùng
+`COCO_FRONTEND_METRICS_PORT` làm cổng listener: Kubernetes có thể tự tạo biến này
+với giá trị `tcp://...` từ Service `coco-frontend-metrics`.
+Sau khi build/push image mới và rollout frontend, xem các bước xác nhận trong
+[hướng dẫn lịch sử nghiệp vụ và metrics](../../docs/business-history.md).

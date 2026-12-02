@@ -409,7 +409,7 @@ function OwnerProducts({
                 </h2>
                 <p>
                   {deleteMode
-                    ? "Xóa vĩnh viễn chỉ khi chưa có giỏ hàng, đơn hoặc lịch sử liên quan; nếu đã sử dụng hãy chọn Ẩn sản phẩm."
+                    ? "Xóa vĩnh viễn sản phẩm, tồn kho, thông tin ảnh và lịch sử nhập/điều chỉnh kho, giá. Chỉ được xóa khi không có giỏ hàng hoặc lịch sử giao dịch. Không thể hoàn tác."
                     : "Sản phẩm sẽ ngừng hiển thị công khai. Hiện chưa hỗ trợ bật lại."}
                 </p>
                 <button

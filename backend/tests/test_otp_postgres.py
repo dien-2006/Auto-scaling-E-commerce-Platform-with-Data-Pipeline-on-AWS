@@ -86,11 +86,9 @@ def otp(checkout_db, redis_url):
             "otp_enabled": True,
             "otp_redis_url": SecretStr(redis_url),
             "otp_secret": SecretStr(secrets.token_urlsafe(48)),
-            "otp_email_provider": "smtp",
+            "otp_email_provider": "brevo",
             "otp_from_email": "sender@example.test",
-            "smtp_host": "smtp-relay.brevo.com",
-            "smtp_username": "test",
-            "smtp_password": SecretStr("test-only"),
+            "brevo_api_key": SecretStr("test-only"),
         }
     )
     previous = db.otp_store

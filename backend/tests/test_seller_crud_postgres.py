@@ -7,7 +7,7 @@ from test_checkout_postgres import checkout_db as checkout_db  # noqa: F401
 from test_checkout_postgres import world as world  # noqa: F401
 
 from app.models import CartItem, Inventory, Product, Shop, User
-from app.models.extensions import product_price_history, shop_approval_history
+from app.models.extensions import shop_approval_history
 
 
 def context(world):
@@ -18,7 +18,7 @@ def context(world):
     return cfg, db, r, owners, category
 
 
-def fresh(client, category):
+def fresh(client, category, initial_quantity=3):
     response = client.post(
         "/api/v1/seller/products",
         headers=csrf(client),
@@ -27,7 +27,7 @@ def fresh(client, category):
             "sku": uuid4().hex,
             "product_name": "CRUD product",
             "price": "10",
-            "initial_quantity": 3,
+            "initial_quantity": initial_quantity,
         },
     )
     assert response.status_code == 201
@@ -37,6 +37,7 @@ def fresh(client, category):
 def test_product_create_read_edit_delete_and_ownership(world):
     cfg, db, r, owners, category = context(world)
     with client_for(cfg, owners[0]) as seller:
+        # Initial stock history must not prevent deleting an unused product.
         pid = fresh(seller, category)
         path = f"/api/v1/seller/products/{pid}"
         assert seller.get(path).status_code == 200
@@ -56,7 +57,7 @@ def test_product_create_read_edit_delete_and_ownership(world):
         assert session.get(Inventory, int(pid)) is None
 
 
-@pytest.mark.parametrize("reference", ["cart", "order", "price_history"])
+@pytest.mark.parametrize("reference", ["cart", "order"])
 def test_product_used_cannot_be_deleted_and_inventory_rollback(world, reference):
     cfg, db, r, owners, category = context(world)
     if reference == "order":
@@ -67,16 +68,6 @@ def test_product_used_cannot_be_deleted_and_inventory_rollback(world, reference)
     elif reference == "cart":
         pid = str(r["products"][0])
         expected_quantity = 10
-    else:
-        with client_for(cfg, owners[0]) as seller:
-            pid = fresh(seller, category)
-        with db.sessions.begin() as session:
-            session.execute(
-                product_price_history.insert().values(
-                    product_id=int(pid), old_price="1", new_price="10", changed_by=owners[0]
-                )
-            )
-        expected_quantity = 3
     with client_for(cfg, owners[0]) as seller:
         result = seller.delete(f"/api/v1/seller/products/{pid}", headers=csrf(seller))
         assert result.status_code == 409

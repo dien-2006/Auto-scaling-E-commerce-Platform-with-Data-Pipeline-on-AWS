@@ -14,6 +14,15 @@ spec.loader.exec_module(release)
 
 
 class ReleasePreparationTests(unittest.TestCase):
+    def test_brevo_settings_require_api_key_without_smtp_credentials(self):
+        config = {"MARKETPLACE_OTP_EMAIL_PROVIDER": "brevo",
+                  "MARKETPLACE_BREVO_API_KEY": "fixture-api-key",
+                  "MARKETPLACE_OTP_FROM_EMAIL": "sender@example.com"}
+        self.assertEqual(release.email_settings(config), config)
+        del config["MARKETPLACE_BREVO_API_KEY"]
+        with self.assertRaises(release.ConfigurationError):
+            release.email_settings(config)
+
     def test_render_preserves_secrets_and_never_leaks_them(self):
         outputs = {name: {"value": value} for name, value in {
             "images_bucket_name": "ecommerce-dev-product-images-858525799322-ap-southeast-1",
@@ -46,8 +55,8 @@ class ReleasePreparationTests(unittest.TestCase):
             root = Path(directory)
             env = root / ".env"
             env.write_text(
-                "MARKETPLACE_SMTP_HOST=smtp.example.com\nMARKETPLACE_SMTP_USERNAME=test-user\n"
-                "MARKETPLACE_SMTP_PASSWORD=test-only-smtp-password\n"
+                "MARKETPLACE_OTP_EMAIL_PROVIDER=brevo\n"
+                "MARKETPLACE_BREVO_API_KEY=test-only-api-key\n"
                 "MARKETPLACE_OTP_FROM_EMAIL=alerts@example.com\nAWS_SECRET_ACCESS_KEY=never-copy-this\n"
             )
             destination = root / "release"
@@ -61,8 +70,10 @@ class ReleasePreparationTests(unittest.TestCase):
             self.assertEqual(first["MARKETPLACE_JWT_SECRET"], second["MARKETPLACE_JWT_SECRET"])
             self.assertEqual((destination / "backend-secret.env").stat().st_mode & 0o777, 0o600)
             self.assertNotIn("AWS_SECRET_ACCESS_KEY", second)
+            self.assertEqual(second["MARKETPLACE_LEGACY_SCHEMA"], "true")
+            self.assertEqual(second["MARKETPLACE_CHECKOUT_OPTIONS_ENABLED"], "false")
             self.assertNotIn("test-only-rds-password", captured.getvalue())
-            self.assertNotIn("test-only-smtp-password", captured.getvalue())
+            self.assertNotIn("test-only-api-key", captured.getvalue())
             self.assertNotIn(first["MARKETPLACE_JWT_SECRET"], captured.getvalue())
             self.assertNotIn("ACCOUNT_ID", (destination / "application.yaml").read_text())
             self.assertIn(":dev-test-2", (destination / "application.yaml").read_text())

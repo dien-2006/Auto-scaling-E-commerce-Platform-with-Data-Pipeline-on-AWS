@@ -72,13 +72,13 @@ export function sellerProductFrom(
   };
 }
 export class ProductFailure extends Error {
-  constructor(public code: string) {
+  constructor(public code: string, public requestId?: string, public httpStatus?: number) {
     super(
       (
         {
           SKU_EXISTS: "SKU đã tồn tại trong gian hàng.",
           PRODUCT_IN_USE:
-            "Sản phẩm có giỏ hàng, đơn hoặc lịch sử liên quan. Hãy dùng Ẩn sản phẩm.",
+            "Không thể xóa vĩnh viễn: sản phẩm còn trong giỏ hàng hoặc có lịch sử giao dịch. Nếu đã ẩn, hãy giữ sản phẩm để bảo toàn dữ liệu.",
           INVALID_CATEGORY:
             "Danh mục đã bị ẩn hoặc không hợp lệ. Hãy tải lại trang.",
           SHOP_NOT_APPROVED: "Gian hàng cần được phê duyệt và đang hoạt động.",
@@ -93,6 +93,8 @@ export class ProductFailure extends Error {
       )[code] ??
         "Chưa xác minh được kết quả. Tải lại danh sách trước khi tiếp tục.",
     );
+    if (httpStatus) this.message += ` HTTP ${httpStatus}.`;
+    if (requestId) this.message += ` Mã đối chiếu: ${requestId}.`;
   }
 }
 async function request(path: string, signal: AbortSignal, init?: RequestInit) {
@@ -104,15 +106,20 @@ async function request(path: string, signal: AbortSignal, init?: RequestInit) {
       cache: "no-store",
     });
     const value: unknown =
-      response.status === 204 ? null : await response.json();
-    if (!response.ok)
+      response.status === 204 ? null : await response.json().catch(() => null);
+    if (!response.ok) {
+      const rawId = record(value) && record(value.error)
+        ? value.error.request_id : response.headers.get("X-Request-ID");
+      const requestId = typeof rawId === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawId) ? rawId : undefined;
       throw new ProductFailure(
         record(value) &&
           record(value.error) &&
           typeof value.error.code === "string"
           ? value.error.code
-          : "UNAVAILABLE",
+          : "UNAVAILABLE", requestId, response.status,
       );
+    }
     return { value, status: response.status };
   } catch (e) {
     if (e instanceof ProductFailure) throw e;

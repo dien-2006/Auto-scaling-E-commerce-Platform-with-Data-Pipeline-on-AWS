@@ -310,6 +310,7 @@ test("checkout client distinguishes repairable business failures and refuses mal
       [409, { error: { code: "OUT_OF_STOCK" } }, true],
       [401, { error: { code: "TOKEN_EXPIRED" } }, false],
       [403, { error: { code: "CSRF_FAILED" } }, false],
+      [503, { error: { code: "DEPENDENCY_UNAVAILABLE" } }, false],
       [201, { data: { order_id: "1" } }, false],
     ]) {
       globalThis.fetch = async (url) =>
@@ -324,6 +325,37 @@ test("checkout client distinguishes repairable business failures and refuses mal
   } finally {
     globalThis.fetch = oldFetch;
   }
+});
+
+test("pending buy-now recovery preserves exact product, quantity and original idempotency key", () => {
+  const pending = intent();
+  pending.payload.purchase_mode = "BUY_NOW";
+  const {product_id, quantity} = pending.payload.items[0];
+  const before = JSON.stringify(pending);
+  assert.equal(contract.checkoutIntentReturnTo(pending),
+    `/thanh-toan?product=${product_id}&quantity=${quantity}`);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending, {product: product_id, quantity}), true);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending, {product: "123", quantity}), false);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending, {product: product_id, quantity: quantity + 1}), false);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending), false);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending, undefined, [product_id]), false);
+  assert.equal(JSON.stringify(pending), before);
+  assert.equal(pending.key, key);
+});
+
+test("pending selected-cart and legacy-cart recover to their original checkout scope", () => {
+  const pending = intent();
+  assert.equal(contract.checkoutIntentReturnTo(pending), "/thanh-toan");
+  assert.equal(contract.checkoutIntentMatchesSelection(pending), true);
+  pending.payload.purchase_mode = "SELECTED_CART";
+  pending.payload.items.push({product_id: "12", quantity: 1, expected_unit_price: "1.00"});
+  const ids = pending.payload.items.map(item => item.product_id);
+  const selected = [...ids].reverse();
+  assert.equal(contract.checkoutIntentReturnTo(pending), `/thanh-toan?selected=${ids.join(",")}`);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending, undefined, selected), true);
+  assert.deepEqual(selected, [...ids].reverse());
+  assert.equal(contract.checkoutIntentMatchesSelection(pending, undefined, ["12"]), false);
+  assert.equal(contract.checkoutIntentMatchesSelection(pending), false);
 });
 
 test("scoped coupon intent preserves two COCO slots, shop codes and confirmed freight", () => {

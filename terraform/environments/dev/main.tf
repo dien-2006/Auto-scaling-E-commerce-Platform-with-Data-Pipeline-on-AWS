@@ -80,7 +80,7 @@ module "kubernetes" {
   control_plane_instance_type = "t3.medium"
   worker_instance_type        = "t3.medium"
 
-  worker_min_size         = 2
+  worker_min_size         = local.worker_min_size
   worker_desired_capacity = 2
   worker_max_size         = 4
 
@@ -137,7 +137,9 @@ module "database" {
   allocated_storage     = 20
   max_allocated_storage = 100
 
-  multi_az = false
+  # RDS DB instance: primary + standby across the existing private subnets
+  # in ap-southeast-1a/ap-southeast-1b; this is not a Multi-AZ DB cluster.
+  multi_az = true
 
   backup_retention_period = 1
 
@@ -160,7 +162,10 @@ module "storage" {
   noncurrent_version_days = 30
   # Keep the list length known on first plan; ALB DNS is resolved during apply.
   image_upload_origins = concat(
-    var.image_upload_origins,
+    distinct(concat(
+      var.image_upload_origins,
+      jsondecode(file("${path.module}/../../../k8s/overlays/dev/web-origins.json"))
+    )),
     ["http://${module.alb.alb_dns_name}"]
   )
 
@@ -209,7 +214,7 @@ module "monitoring" {
   aws_region   = var.aws_region
 
   worker_asg_name = module.kubernetes.worker_asg_name
-  worker_min_size = 1
+  worker_min_size = local.worker_min_size
 
   alb_arn_suffix = module.alb.alb_arn_suffix
 

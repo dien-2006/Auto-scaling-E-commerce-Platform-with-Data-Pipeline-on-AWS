@@ -1,6 +1,7 @@
 from app.core.errors import APIError
 from app.repositories.seller_orders import SellerOrderRepository
 from app.repositories.shopping import CouponRepository
+from app.services.history import order_status_history, stock_history
 
 
 class SellerOrderService:
@@ -61,12 +62,20 @@ class SellerOrderService:
                     raise APIError(
                         409, "RESTOCK_CONFLICT", "Chưa thể hoàn tồn, hãy liên hệ quản trị viên"
                     )
+        before_status = row.order_status
         if not self.repository.transition(row, target):
             raise APIError(409, "INVALID_TRANSITION", "Trạng thái đơn đã thay đổi")
+        actor = self.access.principal.user_id
+        order_status_history(self.repository.session, actor, row, before_status)
         if target == "CANCELLED":
             for line in lines:
+                before_quantity = stock[line.product_id].quantity
                 if not self.repository.restore(line.product_id, line.quantity):
                     raise APIError(409, "RESTOCK_CONFLICT", "Chưa thể hoàn tồn")
+                stock_history(
+                    self.repository.session, actor, line.product_id,
+                    before_quantity, before_quantity + line.quantity, "RETURN", row.order_id,
+                )
             CouponRepository(self.repository.session).restore_cancelled(row.order_id)
             self.repository.stop_cancelled_payment(row.order_id)
         return self.repository.detail(row)

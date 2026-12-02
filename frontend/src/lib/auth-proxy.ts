@@ -13,6 +13,7 @@ const endpoints: Record<string, string> = {
   register: "POST",
   login: "POST",
   logout: "POST",
+  phone: "POST",
 };
 const cookieNames = new Set([
   "marketplace_access",
@@ -174,18 +175,19 @@ export async function proxyCheckoutOptions(
 
 export async function proxyShopping(
   request: Request,
-  route: "coupon" | "review" | "public-reviews",
+  route: "coupon" | "coupon-conditions" | "review" | "public-reviews",
   id?: string,
 ): Promise<Response> {
   if (
     route !== "coupon" &&
+    route !== "coupon-conditions" &&
     (!id ||
       !/^[1-9]\d{0,18}$/.test(id) ||
       BigInt(id) > BigInt("9223372036854775807"))
   )
     return fail(404, "NOT_FOUND");
   const allowed =
-    route === "coupon"
+    route === "coupon" || route === "coupon-conditions"
       ? ["POST"]
       : route === "review"
         ? ["GET", "POST"]
@@ -214,7 +216,9 @@ export async function proxyShopping(
     request,
     route === "coupon"
       ? "/api/v1/coupons/quote"
-      : `/api/v1/order-items/${id}/review`,
+      : route === "coupon-conditions"
+        ? "/api/v1/coupons/conditions"
+        : `/api/v1/order-items/${id}/review`,
     request.method === "POST",
   );
 }

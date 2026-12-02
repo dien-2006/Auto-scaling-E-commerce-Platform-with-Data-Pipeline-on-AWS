@@ -1,4 +1,8 @@
 # Overrides: pass values-dev.yaml first, then this file. Single replica, not HA.
+# Do not inherit the dev-only control-plane placement for kube-state-metrics.
+kube-state-metrics:
+  nodeSelector: null
+  tolerations: []
 kubelet:
   serviceMonitor:
     tlsConfig:

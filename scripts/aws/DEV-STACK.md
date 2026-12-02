@@ -27,7 +27,12 @@ bucket version/ECR/Glue/Athena/CSI volume. Script không tự cấp quyền IAM 
 
 Đầu vào cần có:
 
-- `.env` có các trường SMTP backend đã dùng với prepare-dev-release.py.
+- `.env` có provider/email backend đã dùng với prepare-dev-release.py: Brevo API cần
+  `MARKETPLACE_OTP_EMAIL_PROVIDER=brevo`, `MARKETPLACE_BREVO_API_KEY` và
+  `MARKETPLACE_OTP_FROM_EMAIL`. OTP chỉ dùng Brevo API; SMTP monitoring là cấu hình riêng.
+- Dev dùng schema SQL hiện hữu: `MARKETPLACE_LEGACY_SCHEMA=true`,
+  `MARKETPLACE_CHECKOUT_OPTIONS_ENABLED=false`. Overlay và release renderer giữ
+  hai biến này. Nếu checkout trả 503, xem [chẩn đoán schema](CHECKOUT-SCHEMA.md).
 - `artifacts/deploy/dev/alertmanager.yaml` đã điền email/SMTP.
 - `artifacts/deploy/dev/monitoring-secrets.json` khớp Alertmanager, có username/
   password Grafana và SMTP password. Nếu chưa có, chuẩn bị bằng script monitoring
@@ -50,6 +55,38 @@ Kiểm tra đầu vào, account và Docker, chưa ghi AWS hay chạy SQL:
 bash scripts/aws/dev-stack.sh check
 ```
 
+## Hiển thị tiến độ và các phần đã cài
+
+`up` và `destroy` hiển thị thanh tiến trình theo **số bước hoàn tất**, tên bước
+đang chạy, thời gian chờ và trạng thái SSM. Các lệnh kéo dài có thông báo chờ
+mỗi 10 giây, kể cả khi output chứa JSON/Secret được giữ riêng. Log build Docker,
+Terraform và ETL vẫn được in như trước. Thanh không ước lượng thời gian còn lại:
+build hoặc tạo RDS có thể lâu hơn nhiều bước render cộng lại.
+
+Ví dụ hình thức (không phải kết quả triển khai thật):
+
+```text
+[#########---------------] 8/21 bước (38%) | [OK] Triển khai frontend, backend, Redis và Metrics Server
+[#########---------------] 8/21 bước (38%) | ... | đang chờ 00:01:20
+```
+
+Mở terminal local khác để xem checkpoint, không gọi AWS hoặc triển khai thêm:
+
+```bash
+bash scripts/aws/dev-stack.sh status
+```
+
+Lệnh liệt kê các bước `[OK]`, thời gian từng bước khi có, và bước đang chạy/lỗi/
+bị ngắt. Bước render/build được ghi riêng với bước cài đặt; không đánh dấu đã
+cài monitoring chỉ vì đã render manifest. Đây là tiến độ local được lưu lại,
+**không thay cho kiểm tra sức khỏe live**. Nếu tiến trình bị kill hoặc máy tắt
+đột ngột, checkpoint có thể còn ghi đang chạy dù tiến trình đã dừng.
+
+File cũ chỉ có danh sách `done` vẫn đọc được; không cần xóa file tiến độ. Script
+đang chạy không tự nạp mã hiển thị mới: để lần chạy hiện tại kết thúc, hoặc kiểm
+tra trạng thái tác vụ đã gửi trước khi tiếp tục. Không chạy hai lệnh up/destroy
+song song chỉ để xem giao diện mới.
+
 ## Lệnh xóa toàn bộ dev do repo quản lý, không backup
 
 ```bash
@@ -65,6 +102,35 @@ Volume CSI được kiểm tra đúng cluster/namespace và xóa khi đã detach
 Không force-detach volume. RDS dev hiện đặt `skip_final_snapshot=true`, không tạo
 snapshot cuối. Terraform thông thường vẫn giữ `force_destroy=false` cho S3/ECR/
 Athena; chỉ lệnh destroy có `--delete-data` này thực hiện dọn dữ liệu rõ ràng.
+
+### Nếu destroy kẹt EIP/subnet/SG/OAC
+
+`DependencyViolation` có thể do ENI của NAT Gateway/ALB còn hoạt động;
+`OriginAccessControlInUse` là OAC vẫn được CloudFront tham chiếu. EIP còn gắn
+vào NAT có thể báo AuthFailure khi cố disassociate riêng: không kết luận phải
+cấp thêm quyền IAM hoặc xóa ENI thủ công chỉ từ thông báo này.
+
+Đọc inventory thực tế dựa trên VPC gốc trong checkpoint (không init/apply, không
+ghi AWS, không cần Docker Engine chạy):
+
+```bash
+bash scripts/aws/dev-stack.sh destroy-check
+```
+
+Sau khi kiểm tra đúng các tài nguyên dev, tiếp tục bằng lệnh destroy như trên.
+Bước `network-cdn-cleanup` mới được chạy cả khi các bước cũ đã hoàn tất: kiểm tra
+account, VPC, tên và tag dev; dừng nếu gặp tài nguyên khác scope. Nó xóa NAT, chờ
+deleted; xóa ALB, chờ AWS thu hồi ENI; tắt CloudFront ảnh, giữ nguyên các trường
+cấu hình khác, chờ disabled/Deployed rồi lấy ETag mới để xóa distribution.
+Terraform sau đó tạo plan destroy **mới**, refresh tài nguyên đã mất và xóa phần
+còn lại: EIP, OAC, subnet, SG. Không apply lại saved plan tạo trước bước cleanup.
+
+Bước này tìm cả tài nguyên dev còn tồn tại trên AWS khi Terraform state đã bị
+xóa một phần; không giả định chỉ thêm depends_on sẽ giải quyết mọi trường hợp.
+Không xóa state, không remove ENI do AWS quản lý, không tự tắt deletion protection,
+không thay IAM rộng hơn. Các lệnh read/validation bị từ chối quyền sẽ dừng, không
+bị coi là tài nguyên đã biến mất. CloudFront/NAT vẫn có thể cần thời gian chờ.
+Nếu còn lỗi, gửi đúng bước/API lỗi mới; không chạy up khi destroy chưa hoàn tất.
 
 Không phải lệnh quét/xóa mọi tài nguyên trong account. Snapshot/backup thủ công
 cũ, log group dùng chung hoặc tài nguyên tạo ngoài repo không tự bị xóa. Key KMS
@@ -88,8 +154,16 @@ Không dùng để sửa/nâng cấp một stack đang chạy. Lệnh sẽ:
 1. Terraform init/plan/apply toàn bộ dev; chỉ chấp nhận create/no-op, dừng nếu có
    update/delete/replace bất ngờ.
 2. Chờ cloud-init control plane, ít nhất hai worker Ready ở hai AZ và CoreDNS.
-3. Lấy mật khẩu RDS mới qua Secrets Manager, mở tunnel riêng, nhập SQL nguồn trong
+3. Lấy mật khẩu RDS mới qua Secrets Manager, mở tunnel riêng qua worker dev đang
+   healthy/InService trong ASG và SSM Online, nhập SQL nguồn trong
    một transaction có guard schema trống; không hỏi mật khẩu hoặc in credential.
+
+   Tunnel RDS đi qua **worker**, vì SG RDS cho phép worker và Glue kết nối 5432;
+   control plane không có rule đó. Các task kubectl/Helm vẫn gửi tới control plane.
+   Script bỏ các PG* override cũ của shell, dùng password file tạm mode 600, và
+   phân biệt lỗi authentication/database với lỗi tunnel đang chờ. Nếu đã timeout
+   ở bước database trước đây, đóng tunnel cũ giữ port 15432 rồi chạy lại `up`;
+   không cần apply Terraform, xóa checkpoint hoặc tạo lại cluster để đổi target.
 4. Build/push cả hai image với tag mới, render lại ALB/CDN/RDS/Secret, tải lại ảnh
    local và triển khai web/metrics-server qua SSM, chờ từng command Success.
 5. Render/cài CSI, Prometheus/Grafana/Alertmanager/dashboards với credential local,
@@ -114,8 +188,27 @@ nguyên nhân trước, rồi chủ dự án mới chạy:
 bash scripts/aws/dev-stack.sh up --retry-failed
 ```
 
+Khi bước `images` đã hoàn tất trong checkpoint, `up` tiếp tục monitoring/ETL mà
+không kiểm tra Docker Engine lại ở đầu phiên. Docker vẫn cần nếu chưa build xong.
+Bước k6 smoke cuối dùng k6 native nếu có; nếu dùng Docker fallback, nó kiểm tra
+Engine với timeout 30 giây riêng. Nếu Engine lỗi ở bước cuối, sửa Docker hoặc
+cài k6 native rồi tiếp tục `up`; không đánh dấu smoke thành công hay deploy lại
+các phần đã hoàn tất. Lệnh `check` riêng vẫn kiểm tra Docker cho một lần dựng mới.
+
 Flag này chỉ cho phép submit lại SSM task đã terminal Failed/TimedOut/Cancelled;
 không bỏ qua task đang chạy. ETL dùng receipt riêng cho từng generation, tránh
 nhầm Run ID của workflow cũ đã bị xóa. Retry không khôi phục dữ liệu đã destroy.
+
+## Nguồn tải chart monitoring
+
+Render local và cài monitoring trên EC2 dùng chart OCI chính thức
+`oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack`, ghim `93.7.0`.
+Luồng này không tải index từ GitHub Pages, tránh điểm timeout từng gặp ở
+`prometheus-community.github.io/helm-charts`. Helm tự tải chart OCI, không cần
+Docker Engine. Vẫn cần kết nối tới GHCR và nơi lưu blob; đây không phải chế độ
+offline hoặc bỏ kiểm tra TLS. Nếu OCI cũng lỗi, gửi stderr mới; không đổi chart
+sang latest, tắt TLS hoặc bỏ qua bước cài monitoring.
+
+Nguồn: [hướng dẫn chính thức của chart](https://github.com/prometheus-community/helm-charts/blob/main/charts/kube-prometheus-stack/README.md).
 
 Tham chiếu hành vi RDS: [Deleting a DB instance](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DeleteInstance.html).

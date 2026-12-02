@@ -7,7 +7,9 @@ const { createRegistry, createMetricsServer, installObserver } = require("./http
 const key = Symbol.for("coco.frontend.http.metrics");
 
 if (isMainThread && !globalThis[key]) {
-  const port = Number(process.env.COCO_FRONTEND_METRICS_PORT || 9091);
+  // Kubernetes injects COCO_FRONTEND_METRICS_PORT=tcp://... for the metrics
+  // Service. Use a distinct setting so that service discovery cannot disable us.
+  const port = Number(process.env.COCO_FRONTEND_METRICS_LISTEN_PORT || 9091);
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === Number(process.env.PORT || 3000)) {
     console.error("Frontend metrics disabled: invalid internal metrics port");
   } else {

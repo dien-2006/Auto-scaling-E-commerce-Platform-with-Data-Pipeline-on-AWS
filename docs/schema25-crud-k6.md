@@ -28,7 +28,7 @@ Giao diện `/kenh-nguoi-ban`: có nút Xóa gian hàng và xác nhận riêng. 
 | Tạo/xem/sửa | POST collection, GET list/detail, PATCH /seller/products/{id} | Owner ACTIVE/shop APPROVED, validation như trước |
 | Xóa | DELETE /seller/products/{id} | Owner/shop APPROVED; không còn FK từ cart/order/history/... |
 
-Giao diện `/kenh-nguoi-ban/san-pham`: nút Xóa sản phẩm riêng với Ẩn. DELETE thành công204 xóa product, inventory tương ứng và reference ảnh qua FK cascade hiện có. Không gọi xóa object S3. Có giỏ/đơn/price history/inventory history/review hoặc FK khác thì409 PRODUCT_IN_USE; transaction rollback cả inventory, không mất tồn và không mất liên kết. Sản phẩm đã sử dụng có thể Ẩn thay vì xóa. Product/Inventory locks theo thứ tự user→category→shop→product→inventory đếnCOMMIT, FK là guard cuối.
+Giao diện `/kenh-nguoi-ban/san-pham`: nút Xóa sản phẩm riêng với Ẩn. DELETE thành công204 xóa product, inventory, lịch sử giá, movement IMPORT/ADJUSTMENT không gắn đơn và reference ảnh qua FK cascade hiện có. Không gọi xóa object S3. Có giỏ/đơn/SALE/RETURN/movement gắn order/review hoặc FK khác thì409 PRODUCT_IN_USE; transaction rollback mọi thao tác xóa khi lỗi. Audit chung được giữ lại và ghi thêm DELETE. Sản phẩm có giao dịch chỉ được Ẩn. Product/Inventory locks theo thứ tự user→category→shop→product→inventory đếnCOMMIT, FK là guard cuối.
 
 UI có busy/confirm, lỗi409 rõ nghĩa; client hiểu204 không JSON. Không tự retry DELETE khi response mất; yêu cầu đọc lại trước thao tác tiếp. CSRF/Origin/no-store và ownership backend giữ nguyên. Category không có DELETE; quy tắc bảo toàn liên kết vẫn giữ.
 

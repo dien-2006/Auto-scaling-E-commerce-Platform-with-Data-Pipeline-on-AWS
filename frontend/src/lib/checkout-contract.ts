@@ -371,6 +371,25 @@ export function intentFrom(
     : null;
 }
 type IntentStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export function checkoutIntentReturnTo(intent: CheckoutIntent): string {
+  const {purchase_mode, items} = intent.payload;
+  if (purchase_mode === "BUY_NOW")
+    return `/thanh-toan?product=${items[0].product_id}&quantity=${items[0].quantity}`;
+  if (purchase_mode === "SELECTED_CART")
+    return `/thanh-toan?selected=${items.map(item => item.product_id).join(",")}`;
+  return "/thanh-toan";
+}
+export function checkoutIntentMatchesSelection(
+  intent: CheckoutIntent,
+  buyNow?: {product: string; quantity: number},
+  selectedProducts?: string[],
+): boolean {
+  const {purchase_mode, items} = intent.payload;
+  return (purchase_mode === "SELECTED_CART") === !!selectedProducts &&
+    (!selectedProducts || items.map(item => item.product_id).sort().join(",") === [...selectedProducts].sort().join(",")) &&
+    (purchase_mode === "BUY_NOW") === !!buyNow &&
+    (!buyNow || (items[0].product_id === buyNow.product && items[0].quantity === buyNow.quantity));
+}
 const storageKey = (userId: string) => `coco.checkout.intent.v1:${userId}`;
 export function readIntent(
   storage: IntentStorage,

@@ -42,9 +42,9 @@ web, Metrics Server, EBS CSI, monitoring và Cluster Autoscaler qua SSM.
 | AWS account dùng bởi script dev | `858525799322` |
 | Kubernetes | 1 control plane; ban đầu 2 worker ở 2 AZ |
 | Worker EC2 | `t3.medium`; ASG min 2, desired ban đầu 2, max 4 |
-| Frontend | Next.js, TypeScript, Node.js 24; HPA 2–4 Pod |
-| Backend | FastAPI, SQLAlchemy, Python 3.13; HPA 2–10 Pod |
-| Database | RDS PostgreSQL, database `coco_marketplace` |
+| Frontend | Next.js, TypeScript, Node.js 24; HPA 2–8 Pod, CPU mục tiêu 60% request |
+| Backend | FastAPI, SQLAlchemy, Python 3.13; HPA 2–16 Pod, CPU mục tiêu 60% request |
+| Database | RDS PostgreSQL Multi-AZ DB instance, primary + standby; database `coco_marketplace` |
 | Ảnh | S3 private; delivery theo cấu hình backend/CloudFront |
 | Monitoring | Prometheus, Grafana, Alertmanager, node-exporter, kube-state-metrics |
 | Persistent storage monitoring | EBS CSI, StorageClass `coco-monitoring-gp3` |
@@ -87,9 +87,10 @@ bật integration cho đúng distro và bảo đảm `docker info` có phần Se
 - `kubectl`, Helm **3**, PostgreSQL client `psql`, Session Manager plugin.
 - Docker đang chạy khi build image hoặc dùng k6 qua Docker.
 
-Root `.env` dùng cho cấu hình local và thông tin SMTP khi chuẩn bị release.
+Root `.env` dùng cho cấu hình local và thông tin email khi chuẩn bị release.
+OTP chỉ dùng Brevo HTTPS API. Xem [cấu hình Brevo API](scripts/aws/BREVO-API.md).
 Xem [cấu hình env/Docker](docs/docker-release.md). `.env.example` chỉ là điểm bắt
-đầu; phải bổ sung cấu hình ứng dụng, khóa xác thực, SMTP/storage phù hợp trước
+đầu; phải bổ sung cấu hình ứng dụng, khóa xác thực, email/storage phù hợp trước
 khi sử dụng chức năng tương ứng. Không đưa mật khẩu hoặc AWS access key vào Git.
 
 ```bash
@@ -296,6 +297,18 @@ Script tăng tải dần, gọi GET trang chủ/catalog rồi giảm về 0. Đ�
 không phải trình duyệt tự tải toàn bộ ảnh/CSS/JavaScript. `Ctrl+C` tại terminal k6
 dừng tải, không xóa Pod hoặc worker.
 
+Để quan sát tăng tải và scale-down trong buổi demo 15 phút:
+
+```bash
+bash scripts/aws/demo-k6-dev.sh demo15
+```
+
+Profile này tăng thêm 10 VU mỗi phút trong 4 phút đầu, lên 50 ở phút 4:30,
+giữ đến phút 6, lên 100 ở phút 6:30 và giữ đến phút 8. Sau đó giảm về 0
+trong 2 phút, giữ 0 từ phút 10 đến 15 để quan sát Grafana. Lịch cố định,
+bỏ qua PEAK_VUS/HOLD_SECONDS. Không bảo đảm worker tăng/giảm trong 15 phút.
+Không cần build Docker hoặc triển khai lại ứng dụng chỉ để đổi profile k6.
+
 Chỉ kết luận scaling sau khi quan sát CPU, HPA, Pending và sự kiện node. Nếu hai
 worker vẫn đủ chỗ thì Pod có thể tăng mà worker không tăng. Scale-down cần thời
 gian ổn định; workload demo `worker-pressure` còn chạy có thể giữ worker ở mức cao.
@@ -364,6 +377,19 @@ Giữ nguyên repo, SQL/ảnh local, `.env`, Terraform state/config và
 `artifacts/deploy/dev/`, đặc biệt cấu hình/credential SMTP và Grafana. Đây là đầu
 vào dựng mới; dữ liệu phát sinh trên AWS đã destroy không được khôi phục.
 Tiến độ nằm trong `stack-lifecycle.json`, ETL receipt tách theo lần dựng mới.
+
+Xem [cấu hình đã đối chiếu trước khi tắt](docs/dev-rebuild-baseline.md): lần dựng
+mới dùng HPA 60%, không lưu mức CPU 10% thử nghiệm hoặc số worker đang tăng động.
+
+`up`/`destroy` hiển thị thanh tiến trình theo bước, thời gian chờ và danh sách
+hoàn tất. Xem checkpoint từ terminal khác mà không gọi AWS:
+
+```bash
+bash scripts/aws/dev-stack.sh status
+```
+
+Phần trăm tính theo số bước, không phải thời gian còn lại; checkpoint không phải
+kiểm tra sức khỏe live của tài nguyên.
 
 Các script lifecycle **chưa được xác minh end-to-end trên AWS trong lúc viết**.
 Chạy các kiểm tra trong [DEV-STACK.md](scripts/aws/DEV-STACK.md) trước khi xóa;

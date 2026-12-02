@@ -1,10 +1,12 @@
-import { accountFrom, authMessages, type Account } from "@/lib/auth-contract";
+import {
+  accountFrom, authMessages, normalizeContactPhone, type Account,
+} from "@/lib/auth-contract";
 export class AuthFailure extends Error {
   constructor(public code: string) {
     super(authMessages[code] ?? "Không thể kết nối dịch vụ. Vui lòng thử lại.");
   }
 }
-async function call(endpoint: string, init?: RequestInit): Promise<unknown> {
+export async function requestAuth(endpoint: string, init?: RequestInit): Promise<unknown> {
   try {
     const response = await fetch(`/api/v1/auth/${endpoint}`, {
       ...init,
@@ -27,7 +29,7 @@ async function call(endpoint: string, init?: RequestInit): Promise<unknown> {
   }
 }
 export async function fetchAccount(): Promise<Account> {
-  const payload = (await call("me")) as { data?: unknown };
+  const payload = (await requestAuth("me")) as { data?: unknown };
   const account = accountFrom(payload?.data);
   if (!account) throw new AuthFailure("UNAVAILABLE");
   return account;
@@ -36,10 +38,10 @@ export async function mutateAuth(
   endpoint: "login" | "register" | "logout" | "otp-login",
   data?: Record<string, string>,
 ) {
-  const csrf = (await call("csrf")) as { data?: { csrf_token?: unknown } };
+  const csrf = (await requestAuth("csrf")) as { data?: { csrf_token?: unknown } } | null;
   if (typeof csrf?.data?.csrf_token !== "string")
     throw new AuthFailure("UNAVAILABLE");
-  const payload = await call(endpoint, {
+  const payload = await requestAuth(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -52,4 +54,21 @@ export async function mutateAuth(
     !accountFrom((payload as { data?: unknown })?.data)
   )
     throw new AuthFailure("UNAVAILABLE");
+}
+
+export async function updateAccountPhone(phone: string, expectedUserId: string): Promise<Account> {
+  const normalized = normalizeContactPhone(phone);
+  if (!normalized) throw new AuthFailure("INVALID_PHONE");
+  const csrf = (await requestAuth("csrf")) as {data?: {csrf_token?: unknown}} | null;
+  if (typeof csrf?.data?.csrf_token !== "string") throw new AuthFailure("UNAVAILABLE");
+  const result = await requestAuth("phone", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-CSRF-Token": csrf.data.csrf_token},
+    body: JSON.stringify({phone: normalized}),
+  });
+  const account = accountFrom((result as {data?: unknown} | null)?.data);
+  if (!account || account.user_id !== expectedUserId || account.phone !== normalized) {
+    throw new AuthFailure("UNAVAILABLE");
+  }
+  return account;
 }

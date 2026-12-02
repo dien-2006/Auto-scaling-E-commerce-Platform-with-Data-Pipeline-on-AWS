@@ -46,8 +46,8 @@ COCO_MONITORING_SECRETS
 
 # Helm handles installation ordering, CRDs and admission hooks for this chart.
 # No --atomic/uninstall fallback: failed installation must not delete PVCs.
-helm upgrade --install monitoring kube-prometheus-stack \
-  --repo https://prometheus-community.github.io/helm-charts \
+helm upgrade --install monitoring \
+  oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack \
   --version 93.7.0 --namespace monitoring \
   -f "$COCO_MONITORING_DIR/values-dev.yaml" --wait --timeout 15m
 kubectl wait --for=condition=Established \

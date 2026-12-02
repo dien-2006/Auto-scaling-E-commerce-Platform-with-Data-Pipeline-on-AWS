@@ -2,7 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { AccountPhoneEditor } from "@/components/auth/account-phone-editor";
 import { SellerIcon } from "@/components/seller/seller-icon";
 import { suggestedShopSlug } from "@/lib/seller-registration";
 import { shopInputError, type ShopInput } from "@/lib/seller-shop-client";
@@ -13,6 +14,7 @@ type Props = {
   busy?: boolean;
   uncertain?: boolean;
   error?: string;
+  errorCode?: string;
   phone?: string | null;
   onSave: (input: ShopInput) => Promise<void>;
   onReload?: () => void;
@@ -23,6 +25,7 @@ export function SellerRegistration({
   busy = false,
   uncertain = false,
   error = "",
+  errorCode = "",
   phone = null,
   onSave,
   onReload,
@@ -34,6 +37,10 @@ export function SellerRegistration({
     [issue, setIssue] = useState("");
   const slug = customSlug ?? suggestedShopSlug(name),
     disabled = loading || busy || uncertain;
+  const slugInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (errorCode === "SLUG_EXISTS") slugInput.current?.focus();
+  }, [errorCode]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled) return;
@@ -175,6 +182,7 @@ export function SellerRegistration({
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Tên shop"
                     autoComplete="organization"
+                    maxLength={150}
                     required={!guest}
                   />
                 </div>
@@ -192,6 +200,7 @@ export function SellerRegistration({
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Mô tả shop"
                     rows={2}
+                    maxLength={5000}
                   />
                 </div>
                 <div className="seller-signup-field">
@@ -209,6 +218,7 @@ export function SellerRegistration({
                     autoComplete="email"
                   />
                 </div>
+                {!guest ? <AccountPhoneEditor /> : <>
                 <div className="seller-signup-field seller-signup-phone">
                   <SellerIcon name="phone" />
                   <label htmlFor="seller-signup-phone" className="sr-only">
@@ -231,8 +241,9 @@ export function SellerRegistration({
                 >
                   Số điện thoại từ tài khoản, không hiển thị cho người mua.
                 </small>
+                </>}
                 {!guest && (
-                  <details className="seller-signup-slug">
+                  <details className="seller-signup-slug" open={errorCode === "SLUG_EXISTS"}>
                     <summary>Tùy chỉnh đường dẫn shop</summary>
                     <label htmlFor="seller-signup-slug">
                       Đường dẫn cố định sau đăng ký
@@ -240,14 +251,18 @@ export function SellerRegistration({
                     <div>
                       <span>/gian-hang/</span>
                       <input
+                        ref={slugInput}
                         id="seller-signup-slug"
                         value={slug}
                         onChange={(e) => setCustomSlug(e.target.value)}
                         maxLength={160}
                         placeholder="ten-shop-cua-ban"
+                        aria-invalid={errorCode === "SLUG_EXISTS" || undefined}
+                        aria-describedby="seller-slug-hint"
                       />
                     </div>
-                    <small>Chữ thường không dấu, số và dấu gạch nối.</small>
+                    <small id="seller-slug-hint">Đường dẫn phải duy nhất, gồm chữ thường không dấu,
+                      số và dấu gạch nối. Ví dụ: ngoc-dien-shop-2026. Tên shop có thể giữ nguyên.</small>
                   </details>
                 )}
                 <button

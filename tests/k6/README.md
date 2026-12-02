@@ -54,6 +54,83 @@ Lệnh k6 thất bại không tự dừng/tắt EC2 hoặc deployment.
 
 ## Quan sát và nghiệm thu
 
+### Demo tối đa 50 VUs, cùng lịch 15 phút
+
+Profile `demo50` giữ nguyên các mốc của `demo15` và giảm một nửa số VUs tại
+mỗi mốc. Chạy riêng từng demo, sau khi smoke PASS:
+
+```sh
+bash scripts/aws/demo-k6-dev.sh demo50
+```
+
+| Thời gian | VUs |
+|---|---|
+| 00:00–01:00 | 0 → 5 |
+| 01:00–02:00 | 5 → 10 |
+| 02:00–03:00 | 10 → 15 |
+| 03:00–04:00 | 15 → 20 |
+| 04:00–04:30 | 20 → 25 |
+| 04:30–06:00 | Giữ 25 |
+| 06:00–06:30 | 25 → 50 |
+| 06:30–08:00 | Giữ 50 |
+| **07:00** | **50; sự cố worker do chủ dự án thực hiện thủ công nếu muốn** |
+| 08:00–10:00 | 50 → 0 |
+| 10:00–15:00 | Giữ 0, quan sát phục hồi |
+
+`demo50` bỏ qua PEAK_VUS/HOLD_SECONDS, không tự tạo sự cố hay thay cấu hình
+HPA/ASG. Không chạy đồng thời với `demo15` vì tải của hai lượt sẽ cộng lại.
+
+### Demo 100 người trong buổi trình bày 15 phút
+
+Profile `demo15` dùng lịch cố định, không đổi HPA, giới hạn Pod, ASG hoặc dữ liệu.
+Chủ dự án chạy từ máy local tại gốc repo, sau khi smoke PASS:
+
+```sh
+bash scripts/aws/demo-k6-dev.sh demo15
+```
+
+| Thời gian từ lúc phát tải | Người dùng ảo | Tình huống |
+|---|---|---|
+| 0:00–1:00 | 0 → 10 | Bắt đầu Flash Sale |
+| 1:00–2:00 | 10 → 20 | Tăng tải |
+| 2:00–3:00 | 20 → 30 | Tăng tải |
+| 3:00–4:00 | 30 → 40 | Tăng tải |
+| 4:00–4:30 | 40 → 50 | Cao điểm lần 1 |
+| 4:30–6:00 | Giữ 50 | Quan sát HPA |
+| 6:00–6:30 | 50 → 100 | Tăng tải đột biến |
+| 6:30–8:00 | Giữ 100 | Duy trì cao điểm |
+| **7:00** | **100** | **Chủ dự án tự gây sự cố một worker; k6 không thực hiện** |
+| 8:00–10:00 | 100 → 0 | Giảm tải dần |
+| 10:00–15:00 | Giữ 0 | Quan sát phục hồi và giảm tài nguyên |
+
+Mốc 7:00 nằm trong thời gian giữ 100 VUs, không cộng thêm thời lượng. Script
+không gọi lệnh dừng/xóa EC2, cordon/drain hoặc thay cấu hình Kubernetes. Nếu demo
+sự cố, thực hiện thủ công ở terminal khác, theo đồng hồ elapsed của scenario k6.
+Không dùng `UTC start` của wrapper làm mốc chính xác vì còn thời gian preflight/setup.
+
+K6 có 10 stages tạo tải trong 10 phút, sau đó `teardown()` chờ quan sát 5 phút,
+in tiến độ mỗi phút và không gửi thêm HTTP request. Không dùng stage cuối 0 VU
+để chờ vì executor có thể kết thúc ngay khi không còn VU hoạt động.
+Phần đầu output có thể ghi scenario dài 10 phút; toàn bộ lượt demo khoảng
+15 phút cộng thời gian setup và kết thúc iteration. `teardownTimeout=5m30s`
+cho phép hoàn tất khoảng chờ này. Nếu ngắt tiến trình hoặc dùng `--no-teardown`,
+không bảo đảm có đủ 5 phút quan sát.
+Thời gian được tính sau setup/preflight. `gracefulRampDown=0s` kết thúc iteration
+của VU bị rút ngay, nên iteration có thể bị ngắt khi giảm tải.
+Thời gian kéo Docker image và chuẩn bị tunnel không thuộc lịch trên; chuẩn bị
+trước khi trình bày. `demo15` bỏ qua PEAK_VUS/HOLD_SECONDS để giữ đúng lịch;
+dùng profile `scale` nếu muốn tùy chỉnh hai biến này.
+
+Mở dashboard trước khi chạy, chọn Last 15 minutes; xem Throughput/P95/Error Rate,
+CPU HPA và Số Pod sẵn sàng — Backend / Frontend. Khi k6 kết thúc vẫn để Grafana
+theo dõi. HPA có stabilization scale-down 300s và giới hạn giảm 25% Pod mỗi 60s;
+phần trăm được Kubernetes làm tròn theo số Pod nguyên nên không phải mỗi lượt
+luôn giảm đúng 25%. Giới hạn này cần được áp dụng lên cluster trước khi demo.
+Worker có thời gian riêng và có
+thể chưa giảm trong 15 phút. 100 VUs không bảo đảm CPU vượt mục tiêu hoặc tạo Pod
+Pending, nên không bảo đảm Pod/worker tăng. Không tạo workload worker-pressure
+hoặc sửa tài nguyên để giả thành kết quả scaling của truy cập web.
+
 Giữ tunnel Grafana đang mở; chọn Last 1 hour, refresh 30s. Dashboard
 `Coco - Application`: request/s, p95, lỗi 5xx, CPU/memory và HPA desired/max.
 Để xem replica thật trong Explore → Prometheus → Code → Range:

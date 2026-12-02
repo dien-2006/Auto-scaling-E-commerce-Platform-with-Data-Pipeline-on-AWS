@@ -14,10 +14,31 @@ ROOT = Path(__file__).resolve().parents[2]
 DESTINATION = ROOT / "artifacts/deploy/dev"
 PARAMETER = "/ecommerce/dev/monitoring/secrets"
 CHART_VERSION = "93.7.0"
+CHART_REFERENCE = "oci://ghcr.io/prometheus-community/charts/kube-prometheus-stack"
 
 
 def command(args):
     return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+
+
+def render_diagnostic(stderr):
+    """Only used for Helm/Kustomize stderr, never AWS/SSM output or chart stdout."""
+    try:
+        saved = json.loads((DESTINATION / "monitoring-secrets.json").read_text())
+    except (OSError, ValueError):
+        return "Render stderr withheld: no readable private bundle available for redaction. Run the individual render commands."
+    if not isinstance(saved, dict):
+        return "Render stderr withheld: invalid private credential bundle."
+    text = str(stderr or "").strip()
+    for key in ("smtp-password", "grafana-password"):
+        value = saved.get(key)
+        if isinstance(value, str) and value:
+            for encoded in (value, json.dumps(value, ensure_ascii=False)[1:-1]):
+                text = text.replace(encoded, "[REDACTED]")
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    text = re.sub(r"(?im)^.*(?:password|secret|authorization|token|access.?key)\s*[:=].*$",
+                  "[Sensitive diagnostic line redacted]", text)
+    return text[-4000:] or "No stderr returned by the render command."
 
 
 def validate_config(config):
@@ -51,15 +72,18 @@ def main():
     args = parser.parse_args()
     if args.store and args.reuse_credentials:
         parser.error("Choose --store or --reuse-credentials")
+    phase = "AWS account check"
     try:
         account = json.loads(command(["aws", "sts", "get-caller-identity", "--region",
                                       "ap-southeast-1", "--output", "json", "--no-cli-pager"]))
         if account["Account"] != "858525799322":
             raise ValueError("Wrong AWS account")
+        phase = "Alertmanager config validation"
         config = (DESTINATION / "alertmanager.yaml").read_text()
         validate_config(config)
         secret_file = DESTINATION / "monitoring-secrets.json"
         if args.store:
+            phase = "Store private monitoring credentials"
             prepared = json.loads(secret_file.read_text())
             if prepared.get("alertmanager.yaml") != config:
                 raise ValueError("Alertmanager config changed; prepare credentials again before --store")
@@ -77,11 +101,15 @@ def main():
             print("Monitoring SecureString stored, version " + str(result["Version"]))
             return 0
         # Render before asking for credentials; these are local commands only.
-        chart = command(["helm", "template", "monitoring", "kube-prometheus-stack", "--repo",
-                         "https://prometheus-community.github.io/helm-charts", "--version", CHART_VERSION,
+        phase = "Helm template"
+        print("Monitoring preparation: Helm template official OCI chart " + CHART_VERSION, flush=True)
+        chart = command(["helm", "template", "monitoring", CHART_REFERENCE, "--version", CHART_VERSION,
                          "--namespace", "monitoring", "--kube-version", "1.34.0", "--include-crds",
                          "--skip-tests", "-f", str(ROOT / "k8s/monitoring/values-dev.yaml")])
+        phase = "Kustomize monitoring resources"
+        print("Monitoring preparation: Kustomize monitoring resources", flush=True)
         resources = command(["kubectl", "kustomize", str(ROOT / "k8s/monitoring/resources")])
+        phase = "Load or prepare monitoring credentials"
         if args.reuse_credentials:
             saved = json.loads(secret_file.read_text())
             if saved.get("alertmanager.yaml") != config:
@@ -102,6 +130,7 @@ def main():
                               "grafana-user": username, "grafana-password": password}, ensure_ascii=False)
         if len(payload.encode()) > 4096:
             raise ValueError("Monitoring credential bundle exceeds the Standard SSM limit")
+        phase = "Write local monitoring artifacts"
         DESTINATION.mkdir(parents=True, exist_ok=True)
         write_private(secret_file, payload)
         (DESTINATION / "monitoring-chart.yaml").write_text(chart)
@@ -110,10 +139,16 @@ def main():
         return 0
     except subprocess.CalledProcessError as exc:
         # In --store mode the request contains a private file; never dump command output.
-        print("Monitoring preparation command failed: " + str(exc.cmd[:3]), file=sys.stderr)
+        print("Monitoring preparation failed at: " + phase, file=sys.stderr)
+        if not args.store and phase in {"Helm template", "Kustomize monitoring resources"}:
+            print(render_diagnostic(exc.stderr), file=sys.stderr)
+        else:
+            code = re.search(r"An error occurred \(([A-Za-z0-9_.-]+)\)", exc.stderr or "")
+            if code:
+                print("AWS error code: " + code[1], file=sys.stderr)
         return 1
     except (ValueError, OSError, EOFError, KeyError) as exc:
-        print("Monitoring preparation stopped: " + str(exc), file=sys.stderr)
+        print("Monitoring preparation stopped at " + phase + ": " + str(exc), file=sys.stderr)
         return 1
 
 

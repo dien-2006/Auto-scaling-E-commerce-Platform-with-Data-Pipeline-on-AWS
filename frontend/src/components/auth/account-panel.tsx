@@ -1,9 +1,12 @@
 "use client";
 import Link from "next/link";
 import { useSession } from "@/components/auth/session-provider";
+import { AccountPhoneEditor } from "@/components/auth/account-phone-editor";
 export function AccountPanel() {
   const { account, loading, error, refresh } = useSession();
-  if (loading)
+  // Keep the editor mounted during periodic/background session refreshes so
+  // an in-progress phone draft is not discarded every 60 seconds.
+  if (loading && !account)
     return (
       <div className="shell account-page" role="status">
         Đang tải thông tin tài khoản…
@@ -37,7 +40,7 @@ export function AccountPanel() {
         <dl className="account-details">
           <div>
             <dt>Email</dt>
-            <dd>{account.email || "Ch?a c? email"}</dd>
+            <dd>{account.email || "Chưa có email"}</dd>
           </div>
           <div>
             <dt>Số điện thoại</dt>
@@ -63,6 +66,7 @@ export function AccountPanel() {
             </dd>
           </div>
         </dl>
+        <AccountPhoneEditor key={account.user_id} />
         <Link href="/san-pham" className="primary-button">
           Khám phá sản phẩm →
         </Link>

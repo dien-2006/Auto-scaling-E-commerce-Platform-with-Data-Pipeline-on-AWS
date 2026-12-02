@@ -12,6 +12,15 @@ kubelet:
   serviceMonitor:
     tlsConfig:
       insecureSkipVerify: true # dev kubeadm self-signed serving certificates only
+# Keep Kubernetes state collection outside the worker failure demo.
+# This is dev placement, not HA: losing the control plane still loses this collector.
+kube-state-metrics:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
 grafana:
   podAnnotations:
     cluster-autoscaler.kubernetes.io/safe-to-evict: 'false'

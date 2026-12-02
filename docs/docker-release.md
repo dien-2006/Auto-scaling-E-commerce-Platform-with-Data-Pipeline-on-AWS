@@ -68,7 +68,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 Mở `http://localhost:3001`, thử đăng nhập, danh mục, thêm/cập nhật giỏ hàng và chọn
 địa chỉ. Chỉ tự bấm xác nhận đặt hàng nếu đồng ý ghi dữ liệu đơn và giảm tồn kho
-trong database local. Việc yêu cầu OTP sẽ gửi email thật nếu SMTP đang bật.
+trong database local. Việc yêu cầu OTP sẽ gửi email thật nếu Brevo API đã được cấu hình.
 
 Giữ `MARKETPLACE_CHECKOUT_OPTIONS_ENABLED=false` với schema legacy hiện tại.
 Các test backend ở trên kiểm tra được báo giá Mua ngay/sản phẩm đã chọn mà không
@@ -87,8 +87,8 @@ IP khách thực tế được dùng khi bật profile `ec2` và chạy qua Ngin
 - `deploy/ec2/certs/`: chỉ chứa certificate/key do người dùng cung cấp; không commit.
 
 Điền domain HTTPS thật, mật khẩu database mạnh và hai secret ngẫu nhiên riêng
-cho JWT/proxy. Nếu bật OTP, cần thêm secret OTP riêng, chọn provider `smtp`, và
-điền đầy đủ email người gửi/SMTP. Bản mẫu để OTP tắt đến khi cấu hình hoàn tất;
+cho JWT/proxy. Nếu bật OTP, cần thêm secret OTP riêng, chọn provider `brevo`, và
+điền đầy đủ email người gửi/API key. Bản mẫu để OTP tắt đến khi cấu hình hoàn tất;
 việc này chỉ áp dụng cho môi trường EC2 mới, không thay local.
 
 Người dùng có thể tự tạo từng secret bằng lệnh sau; chạy riêng cho mỗi secret rồi
@@ -208,7 +208,7 @@ Script build hai image, dùng `docker image save` trực tiếp ra file nhị ph
 1. Cài Docker hỗ trợ Linux containers và Docker Compose v2. Clone mã nguồn từ Git hoặc chép các file Compose đi cùng bundle. Dùng máy cùng kiến trúc với manifest; khác kiến trúc cần build lại image cho máy đích.
 2. Chép hai file tar và manifest/checksum sang máy đích. Truyền `.env` thật **riêng**, không qua Git. Nếu tạo cấu hình cho môi trường mới, chép `.env.example` thành `.env` rồi điền đủ thông tin; không chép đè `.env` đang có. Đảm bảo `COCO_IMAGE_TAG` khớp phiên bản archive.
 3. Chuẩn bị database schema 25 bảng và dữ liệu trên máy đích bằng quy trình backup/restore riêng. Image ứng dụng không mang database; khởi động PostgreSQL trống sẽ không tự tạo dữ liệu. Giữ nguyên database trên máy hiện tại. Không đưa bản backup dữ liệu thật lên Git.
-4. Cấu hình S3/Brevo và URL thật trong `.env`: `MARKETPLACE_PUBLIC_ORIGIN`, danh sách origin cho phép, DB credentials, JWT/OTP secret, S3 credentials/IAM role và SMTP login/key. Giữ `MARKETPLACE_LEGACY_SCHEMA=true` nếu database chưa áp các đề xuất checkout-options. Không tự bật đề xuất schema.
+4. Cấu hình S3/Brevo và URL thật trong `.env`: `MARKETPLACE_PUBLIC_ORIGIN`, danh sách origin cho phép, DB credentials, JWT/OTP secret, S3 credentials/IAM role và Brevo API key. Giữ `MARKETPLACE_LEGACY_SCHEMA=true` nếu database chưa áp các đề xuất checkout-options. Không tự bật đề xuất schema.
 5. Nạp image:
 
 ```powershell

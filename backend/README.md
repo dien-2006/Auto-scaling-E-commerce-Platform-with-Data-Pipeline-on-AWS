@@ -1,5 +1,8 @@
 # P6-01 — Gian hàng Seller
 
+[Lịch sử nghiệp vụ/audit và hướng dẫn kiểm tra, triển khai](../docs/business-history.md):
+ghi vào các bảng hiện có, không thay đổi schema hoặc backfill dữ liệu cũ.
+
 **Cấu hình hiện tại:** chỉ dùng `.env` ở thư mục gốc; xem [hướng dẫn gộp env và Docker release](../docs/docker-release.md). Các tên env theo service trong phần lịch sử không còn được Compose đọc.
 
 POST/GET/PATCH `/api/v1/seller/shop` đã triển khai: đăng ký PENDING, unique owner/slug, hồ sơ theo ownership USER/ADMIN ACTIVE, PATCH tên/mô tả/email không đổi owner/slug/status/logo. WriteAccess user→shop lock xuyên COMMIT, GET READ ONLY, JWT/CSRF/no-store. [Code/contract/kiểm thử và UI](../docs/seller-shop.md). Không Admin duyệt hoặc sản phẩm/tồn/đơn Seller trong task này.
@@ -125,4 +128,4 @@ ObjectStorage dùng boto3/Pillow, presigned POST5 phút, grant metadata có ch�
 
 ### OTP email qua Brevo — cấu hình chuẩn bị
 
-Xem [hướng dẫn OTP](../docs/otp-setup.md) và `otp.env.example`. Cấu hình private ở `.env` gốc; kiểm tra `MARKETPLACE_OTP_ENABLED` theo môi trường của bạn. Chỉ bật sau khi cấu hình Brevo SMTP và Redis dùng chung. OTP hết hạn sau 60 giây. Không cần SQL/migration; giữ nguyên 25 bảng và cột email NOT NULL. File SQL OTP cũ đã rút lại. Overlay Redis local: `docker-compose.otp.yaml`.
+Xem [hướng dẫn OTP](../docs/otp-setup.md) và `otp.env.example`. Cấu hình private ở `.env` gốc; chỉ bật OTP sau khi có Brevo API key, email người gửi đã xác minh và Redis dùng chung. OTP hết hạn sau 60 giây. Không cần SQL/migration. Redis local nằm trong `docker-compose.yaml`.

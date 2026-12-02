@@ -16,9 +16,9 @@ Không coi đây là kết quả triển khai đã được xác minh.
 - **RDS đích phải có schema/bảng tương thích do chủ dự án chuẩn bị thủ công.** RDS mới
   không tự chứa dữ liệu DB local. Hướng dẫn không chạy SQL, migration, seed hoặc restore.
   Nếu chưa chuẩn bị bảng, dừng trước bước deploy; đừng tự tạo bảng để chữa readiness.
-- `.env` local có các trường SMTP thật `MARKETPLACE_SMTP_HOST`,
-  `MARKETPLACE_SMTP_USERNAME`, `MARKETPLACE_SMTP_PASSWORD`, `MARKETPLACE_OTP_FROM_EMAIL`;
-  tùy chọn PORT/SECURITY. Không thay `.env` đang dùng để trỏ DB local sang AWS.
+- `.env` local có `MARKETPLACE_OTP_EMAIL_PROVIDER=brevo`,
+  `MARKETPLACE_BREVO_API_KEY` và `MARKETPLACE_OTP_FROM_EMAIL` đã xác minh.
+  Không thay `.env` đang dùng để trỏ DB local sang AWS.
 - Đây là **dev HTTP**, backend chạy chế độ `local` hợp lệ và origin lấy từ ALB.
   Production cần domain/ACM/HTTPS và cấu hình riêng, không dùng nguyên quy trình này.
 - Deployment mới quản lý image/config bằng bản render từ output thật; không apply trực
@@ -94,13 +94,13 @@ python3 scripts/aws/prepare-dev-release.py --tag "$COCO_IMAGE_TAG"
 ```
 
 Script lấy RDS endpoint/database và ECR/CDN/ALB từ output; đọc password bằng Secrets
-Manager vào file local mode 600, không in nội dung. SMTP lấy từ `.env` nhưng không
+Manager vào file local mode 600, không in nội dung. Brevo API key lấy từ `.env` nhưng không
 sửa file gốc. JWT/OTP/proxy secret dev riêng được tạo một lần, giữ lại khi chuẩn bị
 lại release. Không xóa file secret rồi chuẩn bị lại nếu muốn giữ phiên đăng nhập.
 Checksum runtime trong Pod template giúp đổi Secret/origin kích hoạt rollout ngay
 cả khi dùng lại cùng image tag; không cần in hoặc đưa password vào annotation.
 File env không hỗ trợ secret nhiều dòng; nếu dùng cú pháp dotenv phức tạp, chuẩn bị
-một env SMTP riêng và truyền `--smtp-env /DUONG_DAN/smtp.env`.
+một env email riêng và truyền `--email-env /DUONG_DAN/email.env`.
 
 Các file nằm trong `artifacts/deploy/dev/`, đã gitignore:
 
@@ -179,7 +179,8 @@ trong DB, kiểm tra ảnh sản phẩm/logo, không gửi URL có chữ ký và
 với tài khoản thử và thao tác do chủ dự án chủ động thực hiện; script không tạo user/
 đơn hàng. Các API ghi/OTP có tác động nghiệp vụ bình thường khi người dùng gọi.
 
-Frontend HPA 2–4 Pod, backend 2–10 Pod; Metrics Server phục vụ CPU HPA. Node Autoscaler,
+Frontend HPA 2–8 Pod, backend 2–16 Pod; cả hai dùng CPU mục tiêu 60% request.
+Metrics Server phục vụ CPU HPA. Node Autoscaler,
 EBS CSI và [monitoring có PVC](../../monitoring/README.md) vẫn có điều kiện riêng,
 không được cài hoặc tuyên bố hoạt động bởi task web này.
 

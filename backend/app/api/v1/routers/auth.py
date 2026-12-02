@@ -3,12 +3,20 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from app.api.dependencies import csrf_guard, current_subject
+from app.api.dependencies import WriteAccess, csrf_guard, current_subject
 from app.core.security import Security, get_security
 from app.db.session import get_session
 from app.repositories.users import UserRepository
-from app.schemas.auth import AuthResponse, CSRFData, CSRFResponse, LoginRequest, RegisterRequest
+from app.schemas.auth import (
+    AuthResponse,
+    CSRFData,
+    CSRFResponse,
+    LoginRequest,
+    PhoneUpdateRequest,
+    RegisterRequest,
+)
 from app.services.auth import AuthService
+from app.services.profile import update_phone
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 SecurityDep = Annotated[Security, Depends(get_security)]
@@ -57,3 +65,9 @@ def logout(security: SecurityDep) -> Response:
 @router.get("/me", response_model=AuthResponse)
 def me(user_id: Annotated[int, Depends(current_subject)], auth: ServiceDep) -> AuthResponse:
     return AuthResponse(data=auth.me(user_id))
+
+
+@router.post("/phone", response_model=AuthResponse)
+def phone(data: PhoneUpdateRequest, access: WriteAccess, response: Response) -> AuthResponse:
+    response.headers["Cache-Control"] = "no-store"
+    return AuthResponse(data=update_phone(access, data.phone))

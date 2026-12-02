@@ -31,6 +31,8 @@ spec:
             - configMapRef:
                 name: coco-frontend-config
           env:
+            - name: COCO_FRONTEND_METRICS_LISTEN_PORT
+              value: "9091"
             - name: MARKETPLACE_PROXY_SECRET
               valueFrom:
                 secretKeyRef:
