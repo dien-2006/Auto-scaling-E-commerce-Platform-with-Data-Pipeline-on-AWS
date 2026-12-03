@@ -908,6 +908,21 @@ def cleanup_destroy_dependencies(record):
     print("NAT/ALB/CloudFront cleanup finished. Terraform will refresh state and remove EIP/OAC/subnet/SG.", flush=True)
 
 
+def compute_ids_to_stop(nodes, state):
+    """Accept the dedicated access host only when its ID is managed in this state."""
+    access_ids = {r["values"]["id"] for r in state
+                  if r.get("type") == "aws_instance" and r.get("address") == "aws_instance.db_access"}
+    for node in nodes:
+        name = {t["Key"]: t["Value"] for t in node.get("Tags", [])}.get("Name")
+        if name in {"ecommerce-dev-worker", "ecommerce-dev-control-plane"}:
+            continue
+        if name == "ecommerce-dev-db-access" and node["InstanceId"] in access_ids:
+            continue
+        raise Failure("Unexpected EC2 in dev VPC: " + node["InstanceId"] +
+                      "; only a Terraform-managed db-access host is allowed. No EC2 stopped.")
+    return [n["InstanceId"] for n in nodes]
+
+
 def destroy(record):
     # Keep only local config/secrets and source inputs needed for a future up.
     # This is not a database/object backup. Fail BEFORE deleting anything if missing.
@@ -946,17 +961,14 @@ def destroy(record):
             return
         groups = aws("autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names",
                      "ecommerce-dev-worker-asg").get("AutoScalingGroups", [])
-        if groups:
-            aws("autoscaling", "suspend-processes", "--auto-scaling-group-name", "ecommerce-dev-worker-asg")
         instances = aws("ec2", "describe-instances", "--filters",
                         "Name=vpc-id,Values=" + str(record["vpc"]), "Name=instance-state-name,Values=running,pending")
         nodes = [n for r in instances.get("Reservations", []) for n in r["Instances"]]
-        if any({t["Key"]: t["Value"] for t in n.get("Tags", [])}.get("Name") not in
-               {"ecommerce-dev-worker", "ecommerce-dev-control-plane"} for n in nodes):
-            raise Failure("Unexpected EC2 in dev VPC; refusing to stop it")
-        ids = [n["InstanceId"] for n in nodes]
+        ids = compute_ids_to_stop(nodes, state)
         if any(n["State"]["Name"] == "pending" for n in nodes):
             raise Failure("EC2 still pending; wait and retry destroy")
+        if groups:
+            aws("autoscaling", "suspend-processes", "--auto-scaling-group-name", "ecommerce-dev-worker-asg")
         if ids:
             aws("ec2", "stop-instances", "--instance-ids", *ids)
             run(["aws", "ec2", "wait", "instance-stopped", "--region", REGION, "--instance-ids", *ids], capture=True)

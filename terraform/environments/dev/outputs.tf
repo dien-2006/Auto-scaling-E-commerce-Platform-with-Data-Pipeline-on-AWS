@@ -2,6 +2,18 @@ output "vpc_id" {
   value = module.network.vpc_id
 }
 
+output "db_access_instance_id" {
+  value = aws_instance.db_access.id
+}
+
+output "db_access_public_ip" {
+  value = aws_instance.db_access.public_ip
+}
+
+output "db_access_ssh_user" {
+  value = "ec2-user"
+}
+
 output "public_subnet_ids" {
   value = module.network.public_subnet_ids
 }

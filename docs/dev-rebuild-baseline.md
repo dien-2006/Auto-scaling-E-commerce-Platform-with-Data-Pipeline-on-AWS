@@ -70,11 +70,56 @@ bash scripts/aws/dev-stack.sh destroy --delete-data
 bash scripts/aws/dev-stack.sh up
 ```
 
-EC2 db-access/SSH key hoặc rule tạo tay trên Console không mặc nhiên được
-Terraform dựng lại hay lifecycle dọn hết. Kiểm tra riêng các tài nguyên tạo tay;
-chưa tự import hoặc xóa chúng trong lần đồng bộ này. DNS tên miền bên ngoài AWS
-cũng cần trỏ tới ALB mới sau khi dựng lại.
+Source hiện đã bổ sung EC2 db-access do Terraform quản lý, xem
+[DB-ACCESS.md](../scripts/aws/DB-ACCESS.md). SSH key hoặc rule tạo tay trên Console
+không mặc nhiên được import; máy db-access cũ tạo tay cũng không tự thành máy được
+quản lý. Chưa tự import hoặc xóa chúng. DNS tên miền bên ngoài AWS vẫn cần trỏ
+tới ALB mới sau khi dựng lại.
 
 Kiểm tra gần nhất từ log chủ dự án: 226 test PostgreSQL đã pass trước lần sửa
 k6 cuối; demo tải gần nhất chưa đạt checks/P95/error-rate. Không coi đồng bộ
 cấu hình hoặc dựng lại là đã chữa lỗi hiệu năng/chuyển luồng khi worker sập.
+
+## Kết quả kiểm tra khả năng dựng lại
+
+**Không tái tạo nguyên trạng mọi dữ liệu và định danh hiện tại.** Luồng `up`
+đã gọi đủ các bước Terraform, bootstrap cluster, import SQL demo vào RDS mới,
+build/push, render web/SSM, upload ảnh nguồn, Metrics Server, CSI, monitoring,
+Cluster Autoscaler, ETL batch đầu tiên và lịch 01:00 giờ Việt Nam, rồi k6 smoke.
+Đây là xác nhận thứ tự trong source, không phải chạy thử destroy/up mới.
+
+### Điểm chặn đã xác nhận trên AWS
+
+EC2 tạo tay `ecommerce-dev-db-access` (`i-0258898fd8e66d7b2`) vẫn **running**
+trong VPC dev tại lần đọc 02/12/2026. Bản cũ của `freeze_compute()` chỉ chấp nhận
+worker/control-plane. Bản mới thêm db-access khi đúng ID trong Terraform state;
+máy tạo tay chưa import vẫn bị từ chối. Một số bước destroy như dừng
+ETL có thể đã diễn ra trước lúc từ chối. Không chạy destroy với giả định bastion
+sẽ tự được xóa hoặc dựng lại; phải xử lý tài nguyên tạo tay trước. Không bỏ guard
+hay tự xóa bastion trong lần kiểm tra này. Dừng bastion đơn thuần vẫn để ENI và
+phụ thuộc subnet/VPC; cần xem cả security group/rule và volume tạo tay.
+
+### Những phần khác với phiên hiện tại
+
+- DB mới chỉ có schema/data từ hai file SQL nguồn. Tài khoản, đơn hàng, shop,
+  sản phẩm và history phát sinh sau đó không có trong SQL sẽ không trở lại.
+- Upload nguồn chỉ lấy `ProductImages/**/*.jpg` và `logo/1.png` đến `3.png`.
+  Ảnh seller upload trên S3 không có ở nguồn local không được phục hồi.
+- Prometheus/Grafana dùng volume mới: mất metric cũ, annotation demo và thay đổi
+  dashboard chỉ lưu trên giao diện. Dashboard provision từ JSON vẫn được tạo lại.
+- EC2 ID/IP, RDS endpoint/password, ALB DNS và CloudFront có thể đổi. Renderer
+  dùng output mới cho web/ETL; DNS tên miền ngoài AWS và cấu hình DBeaver/tunnel
+  vẫn phải cập nhật. Không sao chép endpoint cũ vào manifest mới.
+- ASG desired bắt đầu 2 thay vì 3 hiện tại; HPA CPU 60% thay vì 10% thử nghiệm.
+  Vị trí Pod và diễn biến scale không nhất thiết giống lần demo trước.
+- Chọn AMI Ubuntu `most_recent=true`, apt cài patch Kubernetes mới trong minor
+  1.34, containerd từ repo và base Docker dùng tag Python/Node có thể thay đổi.
+  Các lockfile dependency có mặt nhưng chưa khóa toàn bộ OS/image theo digest;
+  không phải bản dựng giống từng byte.
+- SMTP/Brevo, AWS credentials/quota, Docker và khả năng tải OCI/apt vẫn là phụ
+  thuộc bên ngoài. Preflight chỉ kiểm tra cấu hình, không xác nhận gửi mail thành công.
+
+Các đầu vào được kiểm tra tồn tại, không in nội dung: `.env`, hai SQL nguồn,
+ba logo, `backend/uv.lock`, `frontend/package-lock.json`, Terraform provider
+lockfile, `alertmanager.yaml`, `monitoring-secrets.json`. Chưa chạy preflight,
+test, build, Terraform plan hoặc một vòng dựng/xóa để xác nhận thực thi.

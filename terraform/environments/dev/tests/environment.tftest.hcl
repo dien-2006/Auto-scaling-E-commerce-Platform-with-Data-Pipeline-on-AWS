@@ -36,6 +36,9 @@ mock_provider "aws" {
   mock_data "aws_region" {
     defaults = { region = "ap-southeast-1", name = "ap-southeast-1" }
   }
+  mock_data "aws_ami" {
+    defaults = { id = "ami-0123456789abcdef0" }
+  }
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
@@ -48,6 +51,23 @@ mock_provider "aws" {
 
 run "environment_wiring" {
   command = apply
+
+  assert {
+    condition = (
+      aws_instance.db_access.subnet_id == module.network.public_subnet_ids[0] &&
+      aws_instance.db_access.associate_public_ip_address &&
+      aws_instance.db_access.metadata_options[0].http_tokens == "required" &&
+      aws_instance.db_access.root_block_device[0].encrypted &&
+      length(aws_vpc_security_group_ingress_rule.db_access_ssh) == 0 &&
+      aws_vpc_security_group_ingress_rule.rds_db_access.security_group_id == module.security.rds_sg_id &&
+      aws_vpc_security_group_ingress_rule.rds_db_access.referenced_security_group_id == aws_security_group.db_access.id &&
+      aws_vpc_security_group_ingress_rule.rds_db_access.from_port == 5432 &&
+      aws_vpc_security_group_ingress_rule.rds_db_access.to_port == 5432 &&
+      aws_iam_role_policy_attachment.db_access_ssm.policy_arn == "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" &&
+      output.db_access_ssh_user == "ec2-user"
+    )
+    error_message = "The dedicated access host must use SSM by default, IMDSv2/encrypted disk, and SG-scoped PostgreSQL access without public SSH."
+  }
 
   assert {
     condition = (
@@ -101,6 +121,31 @@ run "environment_wiring" {
   assert {
     condition     = output.db_address == output.rds_endpoint && output.db_port == output.rds_port && output.db_name == output.rds_database_name
     error_message = "Legacy database outputs must match module-backed outputs."
+  }
+}
+
+run "reject_public_db_access_ssh" {
+  command = plan
+  variables {
+    db_access_key_name  = "test-existing-key"
+    db_access_ssh_cidrs = ["0.0.0.0/0"]
+  }
+  expect_failures = [var.db_access_ssh_cidrs]
+}
+
+run "allow_team_db_access_ssh" {
+  command = apply
+  variables {
+    db_access_key_name  = "test-existing-key"
+    db_access_ssh_cidrs = ["203.0.113.10/32"]
+  }
+  assert {
+    condition = (
+      length(aws_vpc_security_group_ingress_rule.db_access_ssh) == 1 &&
+      aws_vpc_security_group_ingress_rule.db_access_ssh["203.0.113.10/32"].from_port == 22 &&
+      aws_instance.db_access.key_name == "test-existing-key"
+    )
+    error_message = "SSH must accept only the configured team IP and existing key pair."
   }
 }
 

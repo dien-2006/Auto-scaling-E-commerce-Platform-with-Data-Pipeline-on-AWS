@@ -16,6 +16,22 @@ SPEC.loader.exec_module(stack)
 
 
 class DevStackTests(unittest.TestCase):
+    def test_destroy_accepts_only_state_managed_db_access_instance(self):
+        node = {"InstanceId": "i-access", "Tags": [{"Key": "Name", "Value": "ecommerce-dev-db-access"}]}
+        state = [{"type": "aws_instance", "address": "aws_instance.db_access", "values": {"id": "i-access"}}]
+        self.assertEqual(stack.compute_ids_to_stop([node], state), ["i-access"])
+        for wrong_state in ([], [{**state[0], "values": {"id": "i-other"}}],
+                            [{**state[0], "address": "aws_instance.unrelated"}]):
+            with self.subTest(state=wrong_state), self.assertRaises(stack.Failure):
+                stack.compute_ids_to_stop([node], wrong_state)
+
+    def test_destroy_refuses_another_manual_host_even_with_db_access_in_state(self):
+        state = [{"type": "aws_instance", "address": "aws_instance.db_access", "values": {"id": "i-access"}}]
+        nodes = [{"InstanceId": "i-worker", "Tags": [{"Key": "Name", "Value": "ecommerce-dev-worker"}]},
+                 {"InstanceId": "i-manual", "Tags": [{"Key": "Name", "Value": "unrelated"}]}]
+        with self.assertRaises(stack.Failure):
+            stack.compute_ids_to_stop(nodes, state)
+
     def test_resume_checks_docker_only_when_image_build_is_pending(self):
         for done, expected in (([], True), (["images"], False)):
             record = {"mode": "building", "done": done, "sql_sha256": "same"}

@@ -7,6 +7,11 @@ trên AWS trong lúc viết**. Chủ dự án tự chạy các bước dưới �
 
 ## Điều được phép xóa và tạo lại
 
+Source dev hiện tạo thêm EC2 `ecommerce-dev-db-access` ngoài Kubernetes/ASG,
+quản lý bằng Terraform. Xem [kết nối DB](DB-ACCESS.md) để bật SSH cho DBeaver hoặc
+dùng SSM mặc định. Destroy chỉ chấp nhận máy này khi ID có trong Terraform state;
+máy cũ tạo tay vẫn cần xử lý riêng, không được bỏ qua guard bằng cách đổi tên.
+
 Chủ dự án đã chọn **destroy, không backup**, và cho phép tự nhập schema/demo vào
 **RDS mới do script tạo**. Script không chỉnh sửa file `sql/`; không chạy DROP/
 TRUNCATE để ép nhập vào DB đang có dữ liệu. RDS cũ, tất cả version ảnh/data lake,

@@ -1,128 +1,187 @@
 # COCO — E-commerce Platform with Data Pipeline on AWS
 
-COCO là dự án thương mại điện tử gồm frontend Next.js, backend FastAPI và
-pipeline phân tích dữ liệu PostgreSQL → S3 → Athena. Hạ tầng AWS được khai báo
-bằng Terraform; ứng dụng chạy trên Kubernetes **kubeadm tự quản lý trên EC2**.
+COCO là dự án thương mại điện tử kết hợp phân tích dữ liệu trên AWS. Frontend
+Next.js và backend FastAPI phục vụ nghiệp vụ mua bán; pipeline PostgreSQL →
+AWS Glue → S3 Data Lake → Athena phục vụ báo cáo.
 
-README này là điểm bắt đầu cho môi trường **dev**. Các lệnh mặc định chạy từ
-**thư mục gốc repo trên máy local/WSL**, trừ khối ghi rõ chạy bên trong EC2.
-Tài liệu mô tả mã và script hiện có, không phải xác nhận mọi bước đã được
-kiểm thử thành công trên AWS.
+Hạ tầng được khai báo bằng Terraform. Ứng dụng chạy trên **Kubernetes kubeadm tự
+quản lý trên EC2**, có HPA, Cluster Autoscaler và Prometheus/Grafana. Đây là môi
+trường **dev/demo**, không phải EKS hay production đã được nghiệm thu.
 
-## 1. Kiến trúc
+**Các lệnh chạy từ gốc repo trên máy local/WSL**, trừ khối ghi rõ **trong EC2**.
+Sửa source chưa đồng nghĩa cấu hình đã được triển khai lên AWS.
+
+## Nội dung
+
+1. [Chức năng và kiến trúc](#1-chức-năng-và-kiến-trúc)
+2. [Cấu hình dev](#2-cấu-hình-dev)
+3. [Cấu trúc repo](#3-cấu-trúc-repo)
+4. [Chuẩn bị môi trường](#4-chuẩn-bị-môi-trường)
+5. [Chạy local](#5-chạy-local)
+6. [Dựng và cập nhật AWS](#6-dựng-và-cập-nhật-aws)
+7. [Kubernetes, Grafana và DBeaver](#7-kubernetes-grafana-và-dbeaver)
+8. [Demo autoscaling bằng k6](#8-demo-autoscaling-bằng-k6)
+9. [Pipeline ETL](#9-pipeline-etl)
+10. [Kiểm tra và xử lý lỗi](#10-kiểm-tra-và-xử-lý-lỗi)
+11. [Xóa và dựng lại hệ thống](#11-xóa-và-dựng-lại-hệ-thống)
+
+## 1. Chức năng và kiến trúc
+
+| Nhóm | Chức năng trong source |
+| --- | --- |
+| Người mua | Đăng ký/đăng nhập, OTP email, catalog, giỏ hàng nhiều shop, địa chỉ, coupon, checkout COD, theo dõi/hủy đơn theo điều kiện |
+| Người bán | Đăng ký shop, quản lý sản phẩm, ảnh, tồn kho và đơn bán |
+| Quản trị | Quản lý người dùng, danh mục, sản phẩm và phê duyệt shop |
+| Lịch sử | Audit và lịch sử nghiệp vụ ghi vào các bảng hiện hữu |
+| Phân tích | Extract/transform dữ liệu, Glue Catalog và báo cáo Athena |
+
+OTP dùng **Brevo HTTPS API**; Alertmanager dùng **SMTP riêng**. Checkout COD
+không phải cổng thanh toán online. Các nút đăng nhập mạng xã hội chưa phải tích
+hợp OAuth hoàn chỉnh.
 
 ```mermaid
 flowchart LR
-    Browser[Trình duyệt / k6] --> ALB[Application Load Balancer]
-    ALB --> Frontend[Next.js trên worker EC2]
-    Frontend --> Backend[FastAPI trên worker EC2]
-    Backend --> RDS[(RDS PostgreSQL)]
-    Backend --> Redis[Redis OTP]
-    Backend --> Images[(S3 ảnh private)]
-    Images --> CDN[CloudFront / OAC]
+    Client[Trình duyệt / k6] --> ALB[Application Load Balancer]
+    ALB --> FE[Next.js / BFF]
+    FE --> BE[FastAPI]
+    BE --> RDS[(RDS PostgreSQL Multi-AZ)]
+    BE --> Redis[Redis OTP]
+    BE --> Brevo[Brevo API]
+    BE -->|Cấp quyền upload| Client
+    Client -->|Upload có chữ ký| Images[(S3 ảnh private)]
+    Client --> CDN[CloudFront / OAC]
+    CDN --> Images
+    DBeaver[DBeaver] --> Access[EC2 db-access / SSH hoặc SSM]
+    Access --> RDS
     RDS --> Extract[Glue Extract]
     Extract --> Lake[(S3 Data Lake)]
     Lake --> Transform[Glue Transform]
     Transform --> Lake
     Lake --> Athena[Athena / Glue Catalog]
-    Prometheus[Prometheus] --> Frontend
-    Prometheus --> Backend
+    Prometheus[Prometheus] --> FE
+    Prometheus --> BE
+    Prometheus --> Nodes[Node / Kubernetes metrics]
     Grafana[Grafana] --> Prometheus
     Prometheus --> Alertmanager[Alertmanager / SMTP]
 ```
 
-Terraform quản lý VPC, subnet, NAT Gateway, Security Group, IAM, EC2/ASG, ALB,
-RDS, S3, ECR, CloudFront, Glue và CloudWatch. Bootstrap EC2 cài Kubernetes,
-Flannel, định danh node/AZ và cơ chế pull image ECR. Các script riêng triển khai
-web, Metrics Server, EBS CSI, monitoring và Cluster Autoscaler qua SSM.
+Terraform quản lý network, IAM, EC2/ASG, ALB, RDS, S3, CloudFront, ECR, Glue và
+CloudWatch. Bootstrap dựng Kubernetes/Flannel; các script triển khai web,
+Metrics Server, CSI, monitoring và autoscaler qua SSM.
 
-| Thành phần | Cấu hình dev trong source |
+## 2. Cấu hình dev
+
+| Thành phần | Mặc định trong source |
 | --- | --- |
-| Region | `ap-southeast-1` — Singapore |
-| AWS account dùng bởi script dev | `858525799322` |
-| Kubernetes | 1 control plane; ban đầu 2 worker ở 2 AZ |
-| Worker EC2 | `t3.medium`; ASG min 2, desired ban đầu 2, max 4 |
-| Frontend | Next.js, TypeScript, Node.js 24; HPA 2–8 Pod, CPU mục tiêu 60% request |
-| Backend | FastAPI, SQLAlchemy, Python 3.13; HPA 2–16 Pod, CPU mục tiêu 60% request |
-| Database | RDS PostgreSQL Multi-AZ DB instance, primary + standby; database `coco_marketplace` |
-| Ảnh | S3 private; delivery theo cấu hình backend/CloudFront |
-| Monitoring | Prometheus, Grafana, Alertmanager, node-exporter, kube-state-metrics |
-| Persistent storage monitoring | EBS CSI, StorageClass `coco-monitoring-gp3` |
-| ETL | Glue Extract/Transform, S3 Data Lake, Glue Catalog, Athena |
+| AWS | Account `858525799322`, region `ap-southeast-1` — Singapore |
+| Network | Hai public subnet, hai private subnet ở AZ `1a`/`1b`, một NAT Gateway |
+| Kubernetes | Minor 1.34; một control plane `t3.medium` |
+| Worker ASG | `t3.medium`, min **2**, desired ban đầu **2**, max **4** |
+| Truy cập DB | Một EC2 `t3.micro`, Amazon Linux 2023, ngoài cluster/ASG |
+| Frontend HPA | **2–8 Pod**, CPU mục tiêu **60% request** |
+| Backend HPA | **2–16 Pod**, CPU mục tiêu **60% request** |
+| RDS | PostgreSQL `db.t4g.small`, **Multi-AZ DB instance**, database `coco_marketplace` |
+| Ảnh | S3 private; CloudFront/OAC đọc các prefix được cho phép |
+| Monitoring | Prometheus, Grafana, Alertmanager, node-exporter, kube-state-metrics, blackbox exporter |
+| Storage monitoring | EBS CSI, StorageClass `coco-monitoring-gp3` |
+| ETL | Glue 5.0, S3 Data Lake, Glue Catalog, Athena; lịch **01:00 giờ Việt Nam** |
 
-HPA điều chỉnh số **Pod** theo CPU; Cluster Autoscaler điều chỉnh số **worker**
-khi cần thêm chỗ chạy Pod. Số node tổng cộng bao gồm cả control plane:
-**3 node = 1 control plane + 2 worker**. Tăng Pod không bắt buộc tăng worker.
+Ban đầu có **3 node Kubernetes = 1 control plane + 2 worker**. Cộng máy truy cập
+DB là **4 EC2**; db-access không xuất hiện trong `kubectl get nodes`.
+RDS Multi-AZ instance có primary và standby dùng chung endpoint; standby không
+phục vụ truy vấn đọc riêng và không phải Multi-AZ DB cluster.
 
-## 2. Cấu trúc repo và tài liệu
+| Container | CPU request / limit | RAM request / limit |
+| --- | --- | --- |
+| Backend | `300m` / `1` | `384Mi` / `768Mi` |
+| Frontend | `100m` / `500m` | `128Mi` / `512Mi` |
 
-| Đường dẫn | Nội dung / hướng dẫn |
+HPA tính CPU trung bình của Pod theo **CPU request**, không theo CPU worker.
+Scale-down có cửa sổ ổn định **300s**, giới hạn **25% mỗi 60s**. Mức CPU 10% từng
+thử nghiệm không phải mặc định dựng lại.
+
+Cluster Autoscaler tăng worker khi cần thêm chỗ xếp Pod; ASG thực hiện thay đổi
+số máy EC2. Cấu hình chờ sau khi thêm node **10 phút**, node không cần thiết
+**10 phút**, node không Ready **20 phút**; giảm song song tối đa một node.
+**Min 2 không ép cluster luôn về 2**: PDB, PVC, requests và annotation bảo vệ có
+thể ngăn scale-down. Pod tăng cũng không bắt buộc worker tăng.
+
+| Cần chỉnh | File nguồn |
 | --- | --- |
-| [`frontend/`](frontend/) | [Giao diện Next.js](frontend/README.md), Dockerfile và HTTP metrics frontend |
-| [`backend/`](backend/) | [API FastAPI](backend/README.md), xác thực, nghiệp vụ, storage và metrics |
-| [`sql/`](sql/) | [Schema và dữ liệu nguồn](sql/README.md): `marketplace_schema.sql`, `example_data.sql` |
-| [`data health/`](<data health/>) | Ảnh nguồn `ProductImages/` và `logo/` để import lên S3 |
-| [`terraform/`](terraform/) | [Hạ tầng](terraform/README.md), modules và environments dev/prod |
-| [`k8s/`](k8s/) | [Kubernetes](k8s/README.md), base, overlays, HPA, CSI và monitoring |
-| [`scripts/`](scripts/) | [Các lệnh dùng lại](scripts/README.md) cho build, deploy, ETL, lifecycle |
-| [`etl/`](etl/) | [Pipeline và báo cáo](etl/README.md) |
-| [`tests/k6/`](tests/k6/) | [Demo tải HTTP và quan sát scaling](tests/k6/README.md) |
-| [`docs/`](docs/) | Tài liệu cấu hình, API và luồng chức năng |
-| `artifacts/deploy/dev/` | File render, Secret và tiến độ local; đã gitignore |
+| CPU/RAM Pod | `k8s/base/backend/deployment.yaml`, `k8s/base/frontend/deployment.yaml` |
+| Số Pod/ngưỡng CPU | `k8s/base/backend/hpa.yaml`, `k8s/base/frontend/hpa.yaml` |
+| Worker ASG | `terraform/environments/dev/main.tf`, `locals.tf` |
+| Autoscaler | `k8s/autoscaling/cluster-autoscaler-dev.yaml` |
+| Máy truy cập DB | `terraform/environments/dev/db-access.tf`, các biến `db_access_*` |
 
-`infra/` và `etl/glue_test/` không phải luồng triển khai chính trong README này.
-Ưu tiên Compose và bản render deployment hiện tại khi tài liệu thành phần còn
-ghi chú về các giai đoạn phát triển trước.
+Dev có một control plane, Redis OTP và monitoring đơn lẻ, **chưa HA toàn hệ
+thống**. kube-state-metrics đặt trên control plane để quan sát demo lỗi worker.
+Redis không lưu bền OTP. Một số node/Pod được bảo vệ để tránh mất workload/state.
 
-## 3. Công cụ và cấu hình
+## 3. Cấu trúc repo
 
-Để chạy bằng Docker cần Docker Engine/Desktop và Docker Compose. Trên WSL,
-bật integration cho đúng distro và bảo đảm `docker info` có phần Server.
+| Đường dẫn | Nội dung |
+| --- | --- |
+| [`frontend/`](frontend/) | Next.js, giao diện, BFF/API proxy và metrics |
+| [`backend/`](backend/) | FastAPI, xác thực, nghiệp vụ, storage và metrics |
+| [`sql/`](sql/README.md) | Schema `marketplace` và dữ liệu demo nguồn |
+| [`data health/`](<data health/>) | Ảnh nguồn `ProductImages/` và `logo/` |
+| [`terraform/`](terraform/README.md) | Modules và environments dev/prod |
+| [`k8s/`](k8s/README.md) | Base, overlays, monitoring, CSI và autoscaling |
+| [`etl/`](etl/README.md) | Extract, transform, orchestration và báo cáo |
+| [`scripts/`](scripts/README.md) | Build/push, deployment và lifecycle |
+| [`tests/`](tests/) | k6, kiểm thử schema, E2E và bảo mật |
+| [`docs/`](docs/) | Tài liệu API, nghiệp vụ và vận hành |
+| `artifacts/deploy/dev/` | Manifest render, cấu hình riêng và checkpoint; đã gitignore |
 
-Để kiểm tra source và triển khai AWS cần:
+Luồng AWS chính là Terraform + Kubernetes + `scripts/aws/`. Profile Compose EC2
+và các thử nghiệm trong `infra/`, `etl/glue_test/` không thay thế luồng này.
 
-- Bash và Python 3 trên Linux/WSL; backend dùng Python 3.13 qua `uv`/Docker.
-- Node.js **24**, npm và `uv`.
-- Terraform **>= 1.7** để dùng cả mock-provider tests; AWS CLI có credential hợp lệ.
-- `kubectl`, Helm **3**, PostgreSQL client `psql`, Session Manager plugin.
-- Docker đang chạy khi build image hoặc dùng k6 qua Docker.
+## 4. Chuẩn bị môi trường
 
-Root `.env` dùng cho cấu hình local và thông tin email khi chuẩn bị release.
-OTP chỉ dùng Brevo HTTPS API. Xem [cấu hình Brevo API](scripts/aws/BREVO-API.md).
-Xem [cấu hình env/Docker](docs/docker-release.md). `.env.example` chỉ là điểm bắt
-đầu; phải bổ sung cấu hình ứng dụng, khóa xác thực, email/storage phù hợp trước
-khi sử dụng chức năng tương ứng. Không đưa mật khẩu hoặc AWS access key vào Git.
+- Local: Docker Engine/Desktop và Docker Compose.
+- Source: Node.js **24**, npm, Python **3.13** cho backend, `uv`.
+- AWS: Bash/Python 3 trên Linux/WSL, AWS CLI có credentials, Terraform **>=1.7**
+  cho mock-provider tests, `kubectl`, Helm **3**, `psql`, Session Manager plugin.
+- k6 native hoặc Docker đang hoạt động để dùng fallback.
+
+Trên WSL, bật Docker Desktop integration đúng distro; `docker info` phải trả
+được phần **Server**, không chỉ Client.
+
+Chỉ tạo `.env` khi chưa có:
 
 ```bash
-# Chỉ tạo .env khi chưa có; không ghi đè cấu hình đang dùng.
-if [ ! -f .env ]; then
-  cp .env.example .env
-fi
+if [ ! -f .env ]; then cp .env.example .env; fi
 ```
 
-Các script AWS dev kiểm tra account và dùng region `ap-southeast-1`. Nếu dùng
-profile riêng, đặt `AWS_PROFILE` trước khi chạy. Terraform state và file tiến độ
-local cần được giữ lại để quản lý đúng tài nguyên đã tạo.
+Điền theo [env/Docker](docs/docker-release.md) và [Brevo API](scripts/aws/BREVO-API.md).
+File mẫu chưa đủ cho mọi chức năng: cần khóa JWT/proxy/OTP, sender đã xác minh,
+Brevo API key và storage phù hợp. Với schema hiện tại, giữ
+`MARKETPLACE_LEGACY_SCHEMA=true`, `MARKETPLACE_CHECKOUT_OPTIONS_ENABLED=false`.
+Không đưa `.env`, `.pem`, Secret, state hoặc plan Terraform lên Git.
 
-## 4. Chạy local bằng Docker Compose
+Muốn DBeaver SSH, cấu hình trước trong `terraform/environments/dev/terraform.tfvars`:
 
-Repo dùng chung **`docker-compose.yaml`**. Local gồm PostgreSQL, Redis OTP,
-backend và frontend; profile `ec2` có nginx dành cho cách chạy Compose trên EC2,
-khác với luồng AWS Kubernetes bên dưới.
+```hcl
+db_access_key_name  = "ecommerce-dev-db-access"
+db_access_ssh_cidrs = ["YOUR_PUBLIC_IP/32"]
+```
 
-### Bước 1 — Khởi động database và Redis
+Thay IP bằng IP public thật; key pair phải tồn tại ở Singapore, bạn giữ file
+`.pem` tương ứng. Mặc định SSH đóng và dùng SSM. Xem [DB access](scripts/aws/DB-ACCESS.md).
+
+## 5. Chạy local
+
+Repo dùng chung **`docker-compose.yaml`**: PostgreSQL, Redis OTP, backend và
+frontend. Profile `ec2` bổ sung nginx cho cách chạy Compose riêng trên EC2.
+
+**Bước 1 — Database và Redis:**
 
 ```bash
 docker compose up -d --wait postgres otp-redis
 ```
 
-Compose không mount `database/init` và không tự nhập bảng/dữ liệu ứng dụng.
-Backend không tự chạy `create_all`, migration hoặc seed để chữa thiếu bảng.
-
-### Bước 2 — Chuẩn bị schema và dữ liệu
-
-Nếu DB local đã có bảng/dữ liệu, **bỏ qua bước nhập lại**. Với DB local mới,
-review hai file SQL rồi chủ động nhập:
+**Bước 2 — Chỉ với DB local mới:** review rồi tự nhập schema/data:
 
 ```bash
 docker compose exec -T postgres sh -c \
@@ -134,11 +193,11 @@ docker compose exec -T postgres sh -c \
   < sql/example_data.sql
 ```
 
-Các file SQL không phải migration idempotent. Không chạy lại để ghi đè DB đang
-có dữ liệu. Xem [hướng dẫn SQL](sql/README.md) và đối chiếu tên database đích;
-Compose mặc định dùng `marketplace_db`, RDS dev dùng `coco_marketplace`.
+Bỏ qua bước nhập nếu DB đã có dữ liệu. SQL nguồn không phải migration chạy lại
+tùy ý. Compose không mount `database/init`; backend không tự tạo bảng/migrate/
+seed. Local mặc định dùng `marketplace_db`; RDS dùng `coco_marketplace`.
 
-### Bước 3 — Build và chạy web
+**Bước 3 — Build và chạy web:**
 
 ```bash
 docker compose build backend frontend
@@ -146,265 +205,311 @@ docker compose up -d --wait --wait-timeout 180 backend frontend
 docker compose ps
 ```
 
-| Địa chỉ local mặc định | Mục đích |
-| --- | --- |
-| `http://localhost:3001` | Frontend |
-| `http://localhost:8000/docs` | API docs khi chế độ ứng dụng cho phép |
-| `http://localhost:8000/health/live` | Backend process sống |
-| `http://localhost:8000/health/ready` | Backend sẵn sàng phục vụ |
+- Web: **http://localhost:3001**.
+- Backend: **http://localhost:8000**; `/docs` khi chế độ ứng dụng cho phép.
+- `/health/live`: process sống; `/health/ready`: sẵn sàng, kiểm tra DB/schema/OTP store theo cấu hình.
 
-Nếu backend unhealthy, đọc log trước khi recreate:
-
-```bash
-docker compose logs --tail=100 backend postgres otp-redis
-```
-
-Readiness 503 có thể liên quan DB, schema hoặc Redis. Frontend chờ backend
-healthy; không đổi health check thành luôn thành công để bỏ qua lỗi.
-
-Muốn dừng local và giữ volume database:
+Dừng local và giữ dữ liệu PostgreSQL:
 
 ```bash
 docker compose down
 ```
 
-Không thêm `-v` nếu muốn giữ dữ liệu PostgreSQL local.
+Không thêm `-v` nếu muốn giữ volume database.
 
-## 5. Kiểm tra trước khi triển khai
+## 6. Dựng và cập nhật AWS
 
-```bash
-bash scripts/check-release.sh
-```
+### Dựng mới hoặc dựng sau destroy
 
-Script kiểm tra shell, unit tests của scripts, một nhóm backend tests, frontend
-tests/lint/typecheck và Terraform validate/mock tests. Nó không triển khai AWS,
-build Docker hoặc chạy SQL vào DB nghiệp vụ. Có thể tải dependency/provider;
-cần các công cụ và mạng phù hợp. Kết quả pass không thay thế thử nghiệm AWS.
-
-## 6. Triển khai hoặc cập nhật AWS dev
-
-### Hạ tầng mới và quy trình thủ công
-
-Theo [Terraform dev](terraform/environments/dev/README.md):
-
-```bash
-bash scripts/aws/plan-dev.sh
-terraform -chdir=terraform/environments/dev show -no-color dev.tfplan
-```
-
-Chỉ sau khi review đúng plan mới áp dụng:
-
-```bash
-bash scripts/aws/apply-dev.sh
-```
-
-Terraform tạo hạ tầng, không đồng nghĩa web, monitoring và ETL đã triển khai
-xong. Tiếp tục theo [runbook web dev](k8s/overlays/dev/README.md),
-[monitoring](k8s/monitoring/README.md), [autoscaling](k8s/autoscaling/README.md)
-và [ETL](etl/README.md). Luồng web thủ công yêu cầu chuẩn bị schema RDS trước;
-dữ liệu DB local không tự xuất hiện trên AWS.
-
-### Cập nhật code trên AWS đang chạy
-
-```bash
-export COCO_IMAGE_TAG="dev-$(date -u +%Y%m%d%H%M%S)"
-bash scripts/aws/build-push-dev.sh "$COCO_IMAGE_TAG"
-python3 scripts/aws/prepare-dev-release.py --tag "$COCO_IMAGE_TAG"
-```
-
-Tiếp tục bước lưu Secret và task deploy trong [runbook web dev](k8s/overlays/dev/README.md).
-Dùng cùng tag cho cả hai image, render lại từ output hiện tại và chờ từng SSM
-command **Success**. Không deploy manifest cũ còn endpoint hoặc tag của lần trước.
-Không dùng lệnh `up` ở phần lifecycle để cập nhật stack đang chạy.
-
-### Xem node/Pod trong cluster private
-
-Từ local, tìm control plane hiện tại rồi mở phiên SSM:
-
-```bash
-COCO_CONTROL_PLANE_ID="$(aws ec2 describe-instances \
-  --region ap-southeast-1 \
-  --filters 'Name=tag:Name,Values=ecommerce-dev-control-plane' \
-            'Name=instance-state-name,Values=running' \
-  --query 'Reservations[].Instances[].InstanceId' --output text --no-cli-pager)"
-
-aws ssm start-session --region ap-southeast-1 --target "$COCO_CONTROL_PLANE_ID"
-```
-
-Các lệnh sau chạy **bên trong EC2 control plane**:
-
-```bash
-sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o wide
-sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n coco get pods,svc,hpa
-sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n coco top pods
-```
-
-File `/etc/kubernetes/admin.conf` nằm trên control plane, không phải máy local.
-Không dùng Instance ID cũ sau destroy; nhấn `Ctrl+D` để thoát phiên SSM.
-
-## 7. Ảnh sản phẩm và logo shop
-
-Ảnh nguồn nằm trong `data health/ProductImages/` và `data health/logo/`.
-Giữ nguyên key phân biệt hoa/thường: `ProductImages/...` và `logo/...`.
-
-```bash
-bash scripts/aws/upload-catalog-images.sh --dry-run
-# Sau khi xem đúng đường dẫn đích:
-bash scripts/aws/upload-catalog-images.sh --upload
-```
-
-Bucket ảnh private; không mở public bucket để chữa lỗi hiển thị. Backend cấp URL
-theo chính sách delivery; CloudFront/OAC đọc các prefix được cho phép. URL S3
-trực tiếp có thể không truy cập công khai dù object đã tồn tại.
-Xem [S3 images](docs/s3-images.md).
-
-## 8. Monitoring và demo autoscaling
-
-Dashboard **Coco - Application** gồm:
-
-- Throughput frontend/backend: hai đường **request/giây**, không phải người dùng duy nhất.
-- P95 latency: từ histogram thời gian phản hồi của từng tầng.
-- Error Rate: tỷ lệ phản hồi HTTP **5xx** của từng tầng.
-- CPU từng Pod và worker; Pod desired/available, HPA, worker Ready và Pod Pending.
-
-Prometheus lấy metrics backend và frontend qua ServiceMonitor. Metrics frontend
-cần image có preload `frontend/observability/`; đổi dashboard không tự thêm số
-liệu vào image cũ. Không cộng request frontend và backend thành tổng khách truy cập.
-
-Cập nhật riêng dashboard từ local:
-
-```bash
-python3 scripts/aws/run-dev-task.py dashboards
-```
-
-Dùng lệnh `status` được in ra, đợi **Success**, rồi refresh Grafana. Grafana là
-service private; giữ phiên port-forward trên EC2 và tunnel SSM local theo
-[runbook monitoring](k8s/monitoring/README.md). Khi tunnel local dùng port 3002,
-mở `http://localhost:3002/d/coco-application`.
-
-Demo HTTP chạy từ local qua ALB, không cài k6 lên worker:
-
-```bash
-bash scripts/aws/demo-k6-dev.sh smoke
-
-# Chỉ tăng tải sau khi smoke đạt:
-PEAK_VUS=50 HOLD_SECONDS=600 bash scripts/aws/demo-k6-dev.sh scale
-```
-
-`PEAK_VUS=50` là tối đa 50 người dùng ảo đồng thời. `HOLD_SECONDS=600` giữ mức
-đỉnh 10 phút; tổng kịch bản khoảng 14 phút 30 giây, chưa tính graceful stop.
-Script tăng tải dần, gọi GET trang chủ/catalog rồi giảm về 0. Đây là HTTP test,
-không phải trình duyệt tự tải toàn bộ ảnh/CSS/JavaScript. `Ctrl+C` tại terminal k6
-dừng tải, không xóa Pod hoặc worker.
-
-Để quan sát tăng tải và scale-down trong buổi demo 15 phút:
-
-```bash
-bash scripts/aws/demo-k6-dev.sh demo15
-```
-
-Profile này tăng thêm 10 VU mỗi phút trong 4 phút đầu, lên 50 ở phút 4:30,
-giữ đến phút 6, lên 100 ở phút 6:30 và giữ đến phút 8. Sau đó giảm về 0
-trong 2 phút, giữ 0 từ phút 10 đến 15 để quan sát Grafana. Lịch cố định,
-bỏ qua PEAK_VUS/HOLD_SECONDS. Không bảo đảm worker tăng/giảm trong 15 phút.
-Không cần build Docker hoặc triển khai lại ứng dụng chỉ để đổi profile k6.
-
-Chỉ kết luận scaling sau khi quan sát CPU, HPA, Pending và sự kiện node. Nếu hai
-worker vẫn đủ chỗ thì Pod có thể tăng mà worker không tăng. Scale-down cần thời
-gian ổn định; workload demo `worker-pressure` còn chạy có thể giữ worker ở mức cao.
-Xem [kịch bản và nghiệm thu k6](tests/k6/README.md).
-
-## 9. Pipeline ETL
-
-Pipeline dùng Glue Extract đọc PostgreSQL, Glue Transform ghi các lớp dữ liệu
-trong S3 Data Lake, sau đó publish Glue Catalog và query báo cáo bằng Athena.
-Tài nguyên Glue đã tồn tại không đồng nghĩa data lake đã có dữ liệu.
-
-```bash
-python3 scripts/aws/prepare-etl-dev.py
-bash scripts/aws/etl-dev.sh check
-bash scripts/aws/etl-dev.sh upload
-bash scripts/aws/etl-dev.sh setup
-bash scripts/aws/etl-dev.sh finish --timeout-seconds 7200
-```
-
-Luồng trên dành cho workflow manual; nếu đã có scheduled trigger, xem quy trình
-đổi chế độ trong [ETL README](etl/README.md), không tạo hai starting trigger trong
-cùng workflow. `finish` có thể chạy một batch mới có phí hoặc tiếp tục batch đã
-lưu, chờ extract/transform, publish Catalog và kiểm tra báo cáo. Khi timeout,
-tiếp tục đúng Run ID; không tự tạo thêm batch để chữa lỗi chờ.
-
-Sau khi batch đạt và chủ động muốn bật lịch:
-
-```bash
-bash scripts/aws/etl-dev.sh enable-schedule --replace-start-trigger
-```
-
-Lịch dev trong source là **01:00 giờ Việt Nam** mỗi ngày, tương ứng
-`cron(0 18 * * ? *)` UTC ngày hôm trước. ETL không tự sửa bảng/dữ liệu RDS nguồn.
-
-## 10. Xóa dev không backup và dựng lại bằng một lệnh
-
-Entry point: [`scripts/aws/dev-stack.sh`](scripts/aws/dev-stack.sh).
-Đọc [điều kiện và quy trình lifecycle](scripts/aws/DEV-STACK.md) trước khi dùng.
-Luồng này đã được chủ dự án cho phép nhập schema/demo vào **RDS mới do script tạo**;
-không áp dụng quyền đó cho việc ghi đè một DB đang có dữ liệu.
-
-Kiểm tra đầu vào local/account/Docker trước:
+Luồng một lệnh cần SQL/ảnh local, `.env`, cấu hình Alertmanager và
+`monitoring-secrets.json` khớp nhau trong `artifacts/deploy/dev/`. Chuẩn bị đầu
+vào theo [DEV-STACK.md](scripts/aws/DEV-STACK.md) và [monitoring](k8s/monitoring/README.md), rồi chạy:
 
 ```bash
 bash scripts/aws/dev-stack.sh check
-```
-
-**Lệnh dưới xóa dữ liệu dev thật, không backup:** RDS, tất cả version ảnh/data
-lake S3, image ECR và các volume CSI thuộc phạm vi script quản lý.
-
-```bash
-bash scripts/aws/dev-stack.sh destroy --delete-data
-```
-
-Hôm cần dùng lại, bật Docker và chạy từ local:
-
-```bash
 bash scripts/aws/dev-stack.sh up
 ```
 
-Lệnh `up` tạo hạ tầng, chờ cluster, nhập SQL nguồn vào RDS mới, build/push image,
-tải ảnh local, triển khai web/monitoring/autoscaling, chạy batch ETL đầu tiên,
-bật lịch rồi kiểm tra web. Nó không tự chạy demo tải lớn.
+`check` kiểm tra đầu vào/account/Docker, không tạo hạ tầng. `up` tạo Terraform,
+chờ cluster, nhập schema/demo vào **RDS mới**, build/push ECR, render cấu hình,
+upload ảnh và triển khai web/Redis/Metrics Server/CSI/monitoring/autoscaler.
+Sau đó chạy batch ETL đầu tiên, bật lịch và kiểm tra HTTP smoke.
 
-Giữ nguyên repo, SQL/ảnh local, `.env`, Terraform state/config và
-`artifacts/deploy/dev/`, đặc biệt cấu hình/credential SMTP và Grafana. Đây là đầu
-vào dựng mới; dữ liệu phát sinh trên AWS đã destroy không được khôi phục.
-Tiến độ nằm trong `stack-lifecycle.json`, ETL receipt tách theo lần dựng mới.
+`up` dựng stack trống hoặc tiếp tục thế hệ đang dựng; không cập nhật code của
+stack đã ready. Khi lỗi, xem bước dừng/SSM Command ID, sửa nguyên nhân rồi tiếp
+tục theo runbook. Không chạy hai phiên `up`/`destroy` song song.
 
-Xem [cấu hình đã đối chiếu trước khi tắt](docs/dev-rebuild-baseline.md): lần dựng
-mới dùng HPA 60%, không lưu mức CPU 10% thử nghiệm hoặc số worker đang tăng động.
-
-`up`/`destroy` hiển thị thanh tiến trình theo bước, thời gian chờ và danh sách
-hoàn tất. Xem checkpoint từ terminal khác mà không gọi AWS:
+Xem checkpoint từ terminal local khác:
 
 ```bash
 bash scripts/aws/dev-stack.sh status
 ```
 
-Phần trăm tính theo số bước, không phải thời gian còn lại; checkpoint không phải
-kiểm tra sức khỏe live của tài nguyên.
+Tiến độ tính theo bước, không phải thời gian còn lại hay kiểm tra sức khỏe live.
+Nếu triển khai từng bước, xem [Terraform dev](terraform/environments/dev/README.md),
+[web dev](k8s/overlays/dev/README.md), [monitoring](k8s/monitoring/README.md),
+[autoscaling](k8s/autoscaling/README.md) và [ETL](etl/README.md).
 
-Các script lifecycle **chưa được xác minh end-to-end trên AWS trong lúc viết**.
-Chạy các kiểm tra trong [DEV-STACK.md](scripts/aws/DEV-STACK.md) trước khi xóa;
-không coi một lệnh là bảo đảm không lỗi. Build, AWS và ETL vẫn cần thời gian chờ.
-Grafana cần mở lại tunnel sau khi dựng xong. Script không quét xóa mọi tài nguyên
-trong account hoặc bảo đảm hóa đơn lập tức bằng 0.
+### Cập nhật ứng dụng trên stack đang chạy
 
-## 11. Phạm vi và nguyên tắc vận hành
+```bash
+export COCO_IMAGE_TAG="dev-$(date -u +%Y%m%d%H%M%S)"
+bash scripts/aws/build-push-dev.sh "$COCO_IMAGE_TAG"
+python3 scripts/aws/prepare-dev-release.py --tag "$COCO_IMAGE_TAG"
 
-- Cấu hình dev dùng HTTP qua ALB; không mang nguyên cấu hình này lên production.
-- Repo có environment prod nhưng README này không xác nhận production đã được
-  triển khai/nghiệm thu. Xem [Terraform prod](terraform/environments/prod/README.md)
-  và [Kubernetes prod](k8s/overlays/prod/README.md) để review riêng.
-- Một control plane EC2 là điểm phụ thuộc chung, chưa phải control plane HA.
-- Không sửa Secret, schema hoặc health check chỉ để che lỗi readiness/metrics.
-- Không xóa state, volume hoặc tái nhập SQL để chữa một lỗi triển khai chưa rõ nguyên nhân.
-- Lệnh tạo tài nguyên, build/push, load test và ETL do chủ dự án chủ động chạy;
-  kiểm tra/render thành công không đồng nghĩa hệ thống live đã được nghiệm thu.
+COCO_DEPLOY_KEY="$(terraform -chdir=terraform/environments/dev output -raw deployment_secret_kms_key_arn)"
+aws ssm put-parameter \
+  --region ap-southeast-1 \
+  --name /ecommerce/dev/application/backend-env \
+  --type SecureString --tier Standard \
+  --key-id "$COCO_DEPLOY_KEY" \
+  --value file://artifacts/deploy/dev/backend-secret.env \
+  --overwrite --query Version --output text --no-cli-pager
+
+python3 scripts/aws/run-dev-task.py deploy
+```
+
+Kiểm tra Command ID được trả về:
+
+```bash
+python3 scripts/aws/run-dev-task.py status COMMAND_ID
+```
+
+Chờ **Success** rồi kiểm tra web. Dùng tag mới, render theo output hiện tại;
+không deploy manifest cũ sau destroy. Sửa resource/HPA/YAML không cần build lại
+image, nhưng phải áp dụng manifest mới theo runbook.
+
+### Ảnh và tên miền
+
+```bash
+bash scripts/aws/upload-catalog-images.sh --dry-run
+# Chỉ upload sau khi đã kiểm tra đúng bucket/key:
+bash scripts/aws/upload-catalog-images.sh --upload
+```
+
+Script giữ key `ProductImages/...` và `logo/1.png` đến `3.png`. Ảnh upload từ web
+đi theo luồng cấp quyền upload/xác nhận riêng. S3 private: URL S3 trực tiếp không
+mặc nhiên công khai; dùng delivery URL của ứng dụng/CloudFront.
+
+Origin tên miền dev lưu ở `k8s/overlays/dev/web-origins.json`; cần đồng nhất
+Origin/CSRF với CORS S3. Sau dựng mới, cập nhật DNS ngoài AWS sang ALB mới.
+Xem [tên miền](scripts/aws/WEB-DOMAIN.md), [CORS ảnh](scripts/aws/IMAGE-CORS.md)
+và [chẩn đoán upload](docs/seller-image-diagnostics.md).
+
+## 7. Kubernetes, Grafana và DBeaver
+
+### Mở phiên control plane
+
+Chạy trên **local**, không chạy trong EC2:
+
+```bash
+COCO_CP_ID="$(aws ec2 describe-instances \
+  --region ap-southeast-1 \
+  --filters 'Name=tag:Name,Values=ecommerce-dev-control-plane' \
+            'Name=instance-state-name,Values=running' \
+  --query 'Reservations[].Instances[].InstanceId | [0]' \
+  --output text --no-cli-pager)"
+
+if [ -n "$COCO_CP_ID" ] && [ "$COCO_CP_ID" != "None" ]; then
+  aws ssm start-session --region ap-southeast-1 --target "$COCO_CP_ID"
+else
+  echo "Không tìm thấy control plane đang chạy."
+fi
+```
+
+Sau khi vào **EC2 control plane**:
+
+```bash
+sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o wide
+sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods -A -o wide --sort-by=.spec.nodeName
+sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n coco get hpa
+sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n coco top pods
+```
+
+`/etc/kubernetes/admin.conf` nằm trên control plane. `exit` hoặc `Ctrl+D` thoát
+EC2. `NotReady` không chứng minh EC2 đã terminated; đối chiếu provider ID với EC2
+trước khi dọn node cũ.
+
+### Mở Grafana bằng hai terminal
+
+**Terminal 1:** vào EC2 như trên rồi giữ lệnh này chạy:
+
+```bash
+sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf \
+  -n monitoring port-forward svc/monitoring-grafana 3003:80
+```
+
+**Terminal 2:** mở terminal **local/WSL mới**, lấy ID và mở tunnel:
+
+```bash
+COCO_CP_ID="$(aws ec2 describe-instances \
+  --region ap-southeast-1 \
+  --filters 'Name=tag:Name,Values=ecommerce-dev-control-plane' \
+            'Name=instance-state-name,Values=running' \
+  --query 'Reservations[].Instances[].InstanceId | [0]' \
+  --output text --no-cli-pager)"
+
+if [ -n "$COCO_CP_ID" ] && [ "$COCO_CP_ID" != "None" ]; then
+  aws ssm start-session \
+    --region ap-southeast-1 --target "$COCO_CP_ID" \
+    --document-name AWS-StartPortForwardingSession \
+    --parameters '{"portNumber":["3003"],"localPortNumber":["3003"]}'
+else
+  echo "Không tìm thấy control plane đang chạy."
+fi
+```
+
+Mở **http://localhost:3003/d/coco-application**, giữ hai terminal mở. Tài khoản
+Grafana lấy từ cấu hình riêng đã chuẩn bị. Cổng bận thì kiểm tra tunnel cũ hoặc
+đổi cổng đồng nhất, không restart ứng dụng để chữa port-forward.
+
+Dashboard gồm throughput/P95/HTTP 5xx frontend–backend, CPU HPA, Pod desired/ready,
+Pending, worker Ready/NotReady, CPU/RAM và trạng thái nguồn metrics. **5xx không
+bao gồm mọi timeout mạng/ALB**; `Không có dữ liệu` không có nghĩa là 0. Worker
+NotReady có thể gồm node cũ, không chỉ sự cố vừa tạo.
+
+Cập nhật dashboard từ JSON trong repo, chạy **local**:
+
+```bash
+python3 scripts/aws/run-dev-task.py dashboards
+```
+
+### DBeaver
+
+Máy db-access không chạy database. SSH dùng user `ec2-user`, key pair/IP đã cấu
+hình; DBeaver Main trỏ tới RDS endpoint, port 5432, database `coco_marketplace`.
+SSM dùng tunnel local 15432, phải giữ phiên mở. Xem [hướng dẫn DB access](scripts/aws/DB-ACCESS.md).
+
+## 8. Demo autoscaling bằng k6
+
+Chạy trên **local**, qua ALB lấy từ Terraform output. Smoke trước:
+
+```bash
+bash scripts/aws/demo-k6-dev.sh smoke
+```
+
+Sau khi smoke đạt, chọn **một** profile:
+
+```bash
+bash scripts/aws/demo-k6-dev.sh demo50   # Tối đa 50 VUs
+# Hoặc:
+bash scripts/aws/demo-k6-dev.sh demo15   # Tối đa 100 VUs
+```
+
+| Thời gian scenario | demo50 | demo15 |
+| --- | --- | --- |
+| 00:00–04:00 | Mỗi phút qua 5, 10, 15, 20 | Mỗi phút qua 10, 20, 30, 40 |
+| 04:00–04:30 | 20 → 25 | 40 → 50 |
+| 04:30–06:00 | Giữ 25 | Giữ 50 |
+| 06:00–06:30 | 25 → 50 | 50 → 100 |
+| 06:30–08:00 | Giữ 50 | Giữ 100 |
+| **07:00** | Sự cố worker thủ công nếu muốn | Sự cố worker thủ công nếu muốn |
+| 08:00–10:00 | 50 → 0 | 100 → 0 |
+| 10:00–15:00 | Không phát tải, quan sát | Không phát tải, quan sát |
+
+Hai profile có **10 phút load + 5 phút chờ trong `teardown()`**, in tiến độ mỗi
+phút. Scenario hiển thị 10 phút là đúng; tổng lượt cộng setup/kết thúc. Script
+không tự dừng EC2 hoặc đổi HPA. Mỗi iteration gồm hai GET tuần tự trang chủ/
+catalog và nghỉ 0,5 giây. Đây là HTTP test, không tải toàn bộ tài nguyên như
+trình duyệt; VUs không phải request/giây. Giảm VU có thể ngắt iteration.
+
+Trong Grafana chọn **Last 30 minutes**, refresh **10s**; xem tải → CPU HPA → Pod →
+Pending → worker. Ngưỡng k6: checks **>99%**, request lỗi **<5%**, P95 **<5s**.
+Throughput trung bình cuối bài tính cả thời gian chờ; xem riêng giai đoạn load
+khi đánh giá tải. VUs nằm ở terminal k6, chưa được gửi vào Prometheus.
+
+Muốn tùy chỉnh tải/giữ đỉnh, dùng `scale`; hai demo cố định bỏ qua các biến này:
+
+```bash
+PEAK_VUS=50 HOLD_SECONDS=600 bash scripts/aws/demo-k6-dev.sh scale
+```
+
+Không bảo đảm scale-in xong trong 15 phút. Demo trước có timeout và chưa đạt
+ngưỡng; dựng lại không phải bằng chứng đã chữa lỗi. Xem [k6 README](tests/k6/README.md).
+
+## 9. Pipeline ETL
+
+Glue Extract đọc RDS; các bước extract/transform tạo dữ liệu raw/silver/gold;
+orchestrator publish Glue Catalog và kiểm tra báo cáo Athena. Resource Glue tồn
+tại không đồng nghĩa data lake đã có dữ liệu hoặc batch thành công.
+
+Lifecycle `up` tự chạy batch đầu và bật lịch. Các lệnh dưới dành cho quản lý
+pipeline thủ công; không chạy đồng thời với lifecycle:
+
+```bash
+python3 scripts/aws/prepare-etl-dev.py
+bash scripts/aws/etl-dev.sh check
+bash scripts/aws/etl-dev.sh upload
+bash scripts/aws/etl-dev.sh setup --replace-start-trigger
+bash scripts/aws/etl-dev.sh finish --timeout-seconds 7200
+bash scripts/aws/etl-dev.sh enable-schedule --replace-start-trigger
+```
+
+`setup` chuyển về manual; lệnh cuối bật lịch **01:00 giờ Việt Nam**, tương ứng
+`cron(0 18 * * ? *)` UTC ngày hôm trước. `finish` có thể tiếp tục batch đã lưu
+hoặc chạy batch mới có phí; xem receipt/Run ID sau timeout trước khi tạo batch
+khác. Pipeline không tự tạo/sửa bảng hay ghi đè RDS nguồn. Xem [ETL README](etl/README.md).
+
+## 10. Kiểm tra và xử lý lỗi
+
+Kiểm tra release local:
+
+```bash
+bash scripts/check-release.sh
+```
+
+Script kiểm tra shell, unit tests, một nhóm backend tests, frontend test/lint/
+typecheck và Terraform validate/mock tests; có thể tải dependency/provider.
+Không build/deploy AWS hoặc chạy SQL vào DB nghiệp vụ. Kiểm thử PostgreSQL tách
+biệt và E2E có hướng dẫn riêng trong `docs/`, `tests/`.
+
+| Triệu chứng | Kiểm tra trước |
+| --- | --- |
+| Docker chỉ có Client hoặc timeout | Docker Desktop/Engine và WSL integration |
+| Backend unhealthy / readiness 503 | `docker compose logs --tail=100 backend postgres otp-redis`; DB, bảng và Redis |
+| Thiếu `/etc/kubernetes/admin.conf` | Bạn đang ở local/sai EC2; vào control plane |
+| SSM `Target` rỗng | Tìm control plane trên local; kiểm tra credentials/region/tag |
+| Grafana `address already in use` | Tunnel/port-forward cũ chiếm cổng |
+| Không nhận OTP | Brevo API key, sender, cấu hình đã rollout; không dùng SMTP key thay API key |
+| Upload ảnh lỗi | Origin, CORS S3, quyền upload và phản hồi từng bước |
+| Worker không giảm | PDB, PVC, protected nodes/Pod, requests; không chỉ CPU thấp |
+| Destroy chờ VPC | EC2/SG/ENI tạo tay còn phụ thuộc; không xóa state để bỏ qua |
+
+## 11. Xóa và dựng lại hệ thống
+
+**Destroy xóa dữ liệu dev, không backup**: RDS, ảnh/data lake S3, image ECR, volume
+monitoring và tài nguyên Terraform/lifecycle quản lý. Đây không phải tạm dừng
+EC2. db-access trong Terraform cũng được xóa; tài nguyên tạo tay ngoài state cần
+xử lý riêng nếu chặn VPC.
+
+Chạy trên **local**, sau khi đóng tunnel:
+
+```bash
+bash scripts/aws/dev-stack.sh destroy --delete-data
+```
+
+Chờ tất cả bước xong và trạng thái `destroyed`. Nếu lỗi, kiểm tra rồi chạy lại
+cùng lệnh để tiếp tục checkpoint; không xóa state/file tiến độ. Không apply dựng
+mới khi destroy còn dở.
+
+Lần cần dùng tiếp:
+
+```bash
+bash scripts/aws/dev-stack.sh up
+```
+
+**Giữ repo, `.env`, `terraform.tfvars`, Terraform state/lockfile, SQL/ảnh local
+và `artifacts/deploy/dev/`**, đặc biệt Alertmanager và credentials Grafana/SMTP.
+Không commit các file riêng này. Lần dựng mới dùng source hiện tại, HPA 60%, ban
+đầu 2 worker và thêm EC2 truy cập DB.
+
+Khôi phục được **cấu hình và dữ liệu demo nguồn**, không phải toàn bộ trạng thái
+cũ: tài khoản/đơn hàng/ảnh mới, metric và annotation không có trong nguồn sẽ mất.
+IP/Instance ID, endpoint, ALB/CloudFront và mật khẩu RDS có thể đổi; cập nhật DNS/
+DBeaver và mở lại tunnel. AMI/package/base image chưa khóa toàn bộ theo digest,
+không bảo đảm bản dựng giống từng byte.
+
+Xem [runbook lifecycle](scripts/aws/DEV-STACK.md) và [đối chiếu dựng lại](docs/dev-rebuild-baseline.md).
+Render/test thành công không thay cho kiểm tra web, email, Prometheus targets,
+ETL và failover thực tế. Cấu hình prod được tách trong
+[Terraform prod](terraform/environments/prod/README.md) và [Kubernetes prod](k8s/overlays/prod/README.md).
